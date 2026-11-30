@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "app-throtler"
+rootProject.name = "app-throttler"
 include(":app")
