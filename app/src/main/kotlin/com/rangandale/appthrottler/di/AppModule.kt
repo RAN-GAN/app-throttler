@@ -3,9 +3,11 @@ package com.rangandale.appthrottler.di
 import android.content.Context
 import androidx.room.Room
 import com.google.gson.Gson
+import com.rangandale.appthrottler.data.local.SessionSummaryDao
 import com.rangandale.appthrottler.data.local.ThrottleDatabase
 import com.rangandale.appthrottler.data.repository.AppRepository
 import com.rangandale.appthrottler.data.repository.ProfileRepository
+import com.rangandale.appthrottler.data.repository.SessionRepository
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -28,7 +30,24 @@ object AppModule {
             context,
             ThrottleDatabase::class.java,
             "throttle.db",
-        ).build()
+        )
+            .addMigrations(ThrottleDatabase.MIGRATION_1_2)
+            .build()
+    }
+
+    @Provides
+    @Singleton
+    fun provideSessionSummaryDao(database: ThrottleDatabase): SessionSummaryDao {
+        return database.sessionSummaryDao()
+    }
+
+    @Provides
+    @Singleton
+    fun provideSessionRepository(
+        dao: SessionSummaryDao,
+        gson: Gson,
+    ): SessionRepository {
+        return SessionRepository(dao, gson)
     }
 
     @Provides

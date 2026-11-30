@@ -26,9 +26,12 @@ import androidx.core.content.ContextCompat
 import com.google.gson.Gson
 import com.rangandale.appthrottler.MainActivity
 import com.rangandale.appthrottler.R
+import com.rangandale.appthrottler.data.repository.AppIdentityRepository
+import com.rangandale.appthrottler.data.repository.SessionRepository
 import com.rangandale.appthrottler.domain.model.PresetProfiles
 import com.rangandale.appthrottler.domain.model.Scenario
 import com.rangandale.appthrottler.domain.model.ScenarioStatus
+import com.rangandale.appthrottler.domain.model.SessionAppTotal
 import com.rangandale.appthrottler.domain.model.ThrottleConfig
 import com.rangandale.appthrottler.domain.model.params
 import com.rangandale.appthrottler.logging.ThrottleLogger
@@ -40,6 +43,7 @@ import com.rangandale.appthrottler.vpn.flow.FlowPolicy
 import com.rangandale.appthrottler.vpn.flow.FlowRegistry
 import com.rangandale.appthrottler.vpn.forward.IpPacket
 import com.rangandale.appthrottler.vpn.throttle.ShaperSet
+import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -47,8 +51,13 @@ import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import javax.inject.Inject
 
+@AndroidEntryPoint
 class ThrottleVpnService : VpnService() {
+
+    @Inject lateinit var sessionRepository: SessionRepository
+    @Inject lateinit var appIdentityRepository: AppIdentityRepository
 
     private var packetProcessor: PacketProcessor? = null
     private var tunFd: ParcelFileDescriptor? = null
@@ -61,6 +70,7 @@ class ThrottleVpnService : VpnService() {
     private var scenarioStep: Runnable? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var activeProfileName: String = ""
+    private var sessionStartMs: Long = 0L
     private var lastBytesIn = 0L
     private var lastBytesOut = 0L
     private var lastRateSampleNs = 0L
@@ -180,6 +190,7 @@ class ThrottleVpnService : VpnService() {
 
         packetProcessor = PacketProcessor(config, newTunFd, this, newShapers, newPolicy, FlowOwners(::ownerUid), MTU)
             .also { it.start() }
+        sessionStartMs = System.currentTimeMillis()
         activeProfileName = intent.getStringExtra(EXTRA_PROFILE_NAME).orEmpty()
         lastBytesIn = 0L
         lastBytesOut = 0L
@@ -265,6 +276,9 @@ class ThrottleVpnService : VpnService() {
     private fun stopTunnel() {
         handler.removeCallbacks(rateTick)
         _paused.value = false
+        val capturedStartMs = sessionStartMs
+        val capturedProfile = activeProfileName
+        sessionStartMs = 0L
         activeProfileName = ""
         cancelScenario(log = false)
         shapers = null
@@ -272,12 +286,43 @@ class ThrottleVpnService : VpnService() {
         policy = null
         packetProcessor?.stop()
         packetProcessor = null
+        if (capturedStartMs > 0L) {
+            recordSessionSummary(capturedStartMs, capturedProfile)
+        }
         try {
             tunFd?.close()
         } catch (e: Exception) {
             ThrottleLogger.e(TAG, "Closing TUN failed: $e")
         }
         tunFd = null
+    }
+
+    private fun recordSessionSummary(startTimeMs: Long, profileName: String) {
+        val endTimeMs = System.currentTimeMillis()
+        val appTotals = FlowRegistry.appTotals()
+            .filter { it.bytesUp + it.bytesDown > 0 }
+            .map { totals ->
+                val identity = appIdentityRepository.identify(totals.uid)
+                SessionAppTotal(
+                    uid = totals.uid,
+                    packageName = identity.packageName,
+                    label = identity.label,
+                    bytesUp = totals.bytesUp,
+                    bytesDown = totals.bytesDown,
+                )
+            }
+        val summary = SessionRepository.buildSummary(
+            startTimeMs = startTimeMs,
+            endTimeMs = endTimeMs,
+            profileName = profileName,
+            bytesUp = TrafficCounters.totalBytesOut,
+            bytesDown = TrafficCounters.totalBytesIn,
+            blockedAttempts = FlowRegistry.totalBlockedAttempts,
+            errorCount = FlowRegistry.totalFailedFlows,
+            appTotals = appTotals,
+            flows = FlowRegistry.snapshot(),
+        )
+        sessionRepository.saveAsync(summary)
     }
 
     private fun tearDown() {

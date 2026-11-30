@@ -32,6 +32,38 @@ fun formatLatency(latencyMs: Int, jitterMs: Int): String =
 fun formatClockTime(epochMs: Long): String =
     java.text.SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(java.util.Date(epochMs))
 
+fun formatSessionTimestamp(epochMs: Long): String =
+    java.text.SimpleDateFormat("MMM d, HH:mm:ss", Locale.getDefault()).format(java.util.Date(epochMs))
+
+fun formatDuration(durationMs: Long): String {
+    val totalSeconds = (durationMs.coerceAtLeast(0L) / 1_000L)
+    val hours = totalSeconds / 3600
+    val minutes = (totalSeconds % 3600) / 60
+    val seconds = totalSeconds % 60
+    return when {
+        hours > 0 -> "${hours}h ${minutes}m ${seconds}s"
+        minutes > 0 -> "${minutes}m ${seconds}s"
+        else -> "${seconds}s"
+    }
+}
+
+fun formatSignedBytes(deltaBytes: Long): String = when {
+    deltaBytes > 0L -> "+${formatBytes(deltaBytes)}"
+    deltaBytes < 0L -> "-${formatBytes(-deltaBytes)}"
+    else -> "0 B"
+}
+
+fun formatSignedDuration(deltaMs: Long): String = when {
+    deltaMs > 0L -> "+${formatDuration(deltaMs)}"
+    deltaMs < 0L -> "-${formatDuration(-deltaMs)}"
+    else -> "0s"
+}
+
+fun formatSignedCount(delta: Long): String = when {
+    delta > 0L -> "+$delta"
+    else -> delta.toString()
+}
+
 fun formatPacketLoss(percent: Float): String = "${String.format(Locale.US, "%.1f", percent)}%"
 
 fun ThrottleParams.summary(): String =

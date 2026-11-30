@@ -88,12 +88,14 @@ object FlowRegistry {
     private val open = ConcurrentHashMap<Long, FlowRecord>()
     private val apps = ConcurrentHashMap<Int, AppCounters>()
     private val blockedAttempts = AtomicLong()
+    private val failedFlows = AtomicLong()
 
     // Guarded by `finished`.
     private val finished = ArrayDeque<FlowRecord>()
     private val blockedIndex = HashMap<BlockedKey, FlowRecord>()
 
     val totalBlockedAttempts: Long get() = blockedAttempts.get()
+    val totalFailedFlows: Long get() = failedFlows.get()
 
     private fun newRecord(protocol: Int, uid: Int, localPort: Int, remoteIp: Long, remotePort: Int) = FlowRecord(
         nextId.incrementAndGet(), protocol, uid, localPort, remoteIp, remotePort,
@@ -113,6 +115,7 @@ object FlowRegistry {
         if (blockReason != null) record.blockReason = blockReason
         record.endMs = System.currentTimeMillis()
         if (state == FlowState.BLOCKED) blockedAttempts.incrementAndGet()
+        if (state == FlowState.FAILED) failedFlows.incrementAndGet()
         synchronized(finished) { remember(record) }
     }
 
@@ -174,6 +177,7 @@ object FlowRegistry {
         open.clear()
         apps.clear()
         blockedAttempts.set(0L)
+        failedFlows.set(0L)
         synchronized(finished) {
             finished.clear()
             blockedIndex.clear()

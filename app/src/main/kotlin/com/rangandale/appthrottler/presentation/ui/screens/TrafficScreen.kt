@@ -16,13 +16,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.rangandale.appthrottler.presentation.viewmodel.ConnectionsViewModel
+import com.rangandale.appthrottler.presentation.viewmodel.HistoryViewModel
 import com.rangandale.appthrottler.presentation.viewmodel.LogsViewModel
 
-/** What the routed apps are doing on the network: their connections, and the app's own log. */
+/** What the routed apps are doing on the network: their connections, session history, and logs. */
 @Composable
 fun TrafficScreen(
     contentPadding: PaddingValues,
     connectionsViewModel: ConnectionsViewModel,
+    historyViewModel: HistoryViewModel,
     logsViewModel: LogsViewModel,
     vpnRunning: Boolean,
     onBlockApp: (packageName: String, label: String) -> Unit,
@@ -42,18 +44,19 @@ fun TrafficScreen(
         )
         TabRow(selectedTabIndex = tab) {
             Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Connections") })
-            Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Logs") })
+            Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("History") })
+            Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Logs") })
         }
         Column(modifier = Modifier.padding(top = 8.dp)) {
-            if (tab == 0) {
-                ConnectionsScreen(
+            when (tab) {
+                0 -> ConnectionsScreen(
                     viewModel = connectionsViewModel,
                     vpnRunning = vpnRunning,
                     onBlockApp = onBlockApp,
                     onBlockHost = onBlockHost,
                 )
-            } else {
-                LogsScreen(viewModel = logsViewModel)
+                1 -> HistoryScreen(viewModel = historyViewModel)
+                else -> LogsScreen(viewModel = logsViewModel)
             }
         }
     }

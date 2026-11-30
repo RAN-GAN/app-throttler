@@ -61,5 +61,15 @@ class FormattersTest {
         assertEquals("300 ms ± 50 ms", formatLatency(300, 50))
         assertEquals("20 ms", formatLatency(20, 0))
         assertEquals("0.5%", formatPacketLoss(0.5f))
+        assertEquals("45s", formatDuration(45_000L))
+        assertEquals("2m 5s", formatDuration(125_000L))
+        assertEquals("1h 1m 1s", formatDuration(3_661_000L))
+        assertEquals("+1.5 KB", formatSignedBytes(1_500L))
+        assertEquals("-500 B", formatSignedBytes(-500L))
+        assertEquals("0 B", formatSignedBytes(0L))
+        assertEquals("+5s", formatSignedDuration(5_000L))
+        assertEquals("-10s", formatSignedDuration(-10_000L))
+        assertEquals("+3", formatSignedCount(3L))
+        assertEquals("-2", formatSignedCount(-2L))
     }
 }

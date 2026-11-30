@@ -38,6 +38,7 @@ import com.rangandale.appthrottler.presentation.ui.screens.SettingsScreen
 import com.rangandale.appthrottler.presentation.ui.screens.TrafficScreen
 import com.rangandale.appthrottler.presentation.viewmodel.AppListViewModel
 import com.rangandale.appthrottler.presentation.viewmodel.ConnectionsViewModel
+import com.rangandale.appthrottler.presentation.viewmodel.HistoryViewModel
 import com.rangandale.appthrottler.presentation.viewmodel.LogsViewModel
 import com.rangandale.appthrottler.presentation.viewmodel.VpnControlViewModel
 
@@ -48,6 +49,7 @@ fun AppThrottlerApp(modifier: Modifier = Modifier) {
     val appListViewModel = hiltViewModel<AppListViewModel>()
     val logsViewModel = hiltViewModel<LogsViewModel>()
     val connectionsViewModel = hiltViewModel<ConnectionsViewModel>()
+    val historyViewModel = hiltViewModel<HistoryViewModel>()
 
     val uiState by vpnViewModel.uiState.collectAsState()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -141,6 +143,7 @@ fun AppThrottlerApp(modifier: Modifier = Modifier) {
                 TrafficScreen(
                     contentPadding = innerPadding,
                     connectionsViewModel = connectionsViewModel,
+                    historyViewModel = historyViewModel,
                     logsViewModel = logsViewModel,
                     vpnRunning = uiState.isVpnRunning,
                     onBlockApp = vpnViewModel::blockApp,
