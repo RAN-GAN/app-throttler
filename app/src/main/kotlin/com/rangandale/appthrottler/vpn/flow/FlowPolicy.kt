@@ -1,6 +1,8 @@
 package com.rangandale.appthrottler.vpn.flow
 
 import com.rangandale.appthrottler.domain.model.AppRule
+import com.rangandale.appthrottler.domain.model.NetworkOverride
+import com.rangandale.appthrottler.domain.model.SimulationOverrides
 
 /**
  * Decides which flows are refused. Network type and screen state are pushed in by the service
@@ -12,9 +14,53 @@ class FlowPolicy(
 ) {
     private val domains: Set<String> = blockedDomains.mapNotNull(::normalizeDomain).toSet()
 
+    @Volatile private var realOnWifi: Boolean = false
+    @Volatile private var realOnMobile: Boolean = false
+    @Volatile private var realScreenOn: Boolean = true
+
     @Volatile var onWifi: Boolean = false
     @Volatile var onMobile: Boolean = false
     @Volatile var screenOn: Boolean = true
+
+    @Volatile var overrides: SimulationOverrides = SimulationOverrides()
+        set(value) {
+            field = value
+            applyEffectiveState()
+        }
+
+    fun updateRealNetwork(onWifi: Boolean, onMobile: Boolean) {
+        realOnWifi = onWifi
+        realOnMobile = onMobile
+        if (overrides.network == NetworkOverride.NONE) {
+            this.onWifi = onWifi
+            this.onMobile = onMobile
+        }
+    }
+
+    fun updateRealScreen(screenOn: Boolean) {
+        realScreenOn = screenOn
+        if (!overrides.pretendScreenOff) {
+            this.screenOn = screenOn
+        }
+    }
+
+    private fun applyEffectiveState() {
+        when (overrides.network) {
+            NetworkOverride.NONE -> {
+                onWifi = realOnWifi
+                onMobile = realOnMobile
+            }
+            NetworkOverride.WIFI -> {
+                onWifi = true
+                onMobile = false
+            }
+            NetworkOverride.MOBILE -> {
+                onWifi = false
+                onMobile = true
+            }
+        }
+        screenOn = if (overrides.pretendScreenOff) false else realScreenOn
+    }
 
     /**
      * Domain rules work on host names, which encrypted DNS (DNS-over-TLS, "Private DNS") hides.

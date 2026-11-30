@@ -8,8 +8,10 @@ import com.rangandale.appthrottler.data.repository.CurrentConfigRepository
 import com.rangandale.appthrottler.data.repository.ProfileRepository
 import com.rangandale.appthrottler.data.repository.ScenarioRepository
 import com.rangandale.appthrottler.domain.model.BuiltInScenarios
+import com.rangandale.appthrottler.domain.model.NetworkOverride
 import com.rangandale.appthrottler.domain.model.PresetProfiles
 import com.rangandale.appthrottler.domain.model.Scenario
+import com.rangandale.appthrottler.domain.model.SimulationOverrides
 import com.rangandale.appthrottler.domain.model.ThrottleProfile
 import com.rangandale.appthrottler.domain.model.asStep
 import com.rangandale.appthrottler.logging.ThrottleLogger
@@ -54,6 +56,7 @@ class ControlActivity : ComponentActivity() {
             ACTION_RESET_CONNECTIONS -> controller.resetConnections()
             ACTION_SCENARIO -> runScenario(intent)
             ACTION_CANCEL_SCENARIO -> controller.cancelScenario()
+            ACTION_SIMULATION -> applySimulation(intent)
             else -> ThrottleLogger.w(TAG, "Unknown command: ${intent.action}")
         }
     }
@@ -114,6 +117,20 @@ class ControlActivity : ComponentActivity() {
         controller.runScenario(scenario)
     }
 
+    private fun applySimulation(intent: Intent) {
+        if (!controller.isRunning) {
+            ThrottleLogger.w(TAG, "Simulation ignored — the VPN is not running")
+            return
+        }
+        val network = when (intent.getStringExtra(EXTRA_NETWORK)?.trim()?.lowercase()) {
+            "wifi", "wi-fi" -> NetworkOverride.WIFI
+            "mobile", "cellular" -> NetworkOverride.MOBILE
+            else -> NetworkOverride.NONE
+        }
+        val screenOff = intent.getBooleanExtra(EXTRA_SCREEN_OFF, false)
+        controller.setSimulation(SimulationOverrides(network = network, pretendScreenOff = screenOff))
+    }
+
     private fun findProfile(name: String): ThrottleProfile? {
         PresetProfiles.all.firstOrNull { it.name.equals(name, ignoreCase = true) }?.let { return it }
         // A tiny local database read; this activity has no UI to keep responsive.
@@ -130,9 +147,12 @@ class ControlActivity : ComponentActivity() {
         const val ACTION_RESET_CONNECTIONS = "com.rangandale.appthrottler.action.RESET_CONNECTIONS"
         const val ACTION_SCENARIO = "com.rangandale.appthrottler.action.SCENARIO"
         const val ACTION_CANCEL_SCENARIO = "com.rangandale.appthrottler.action.CANCEL_SCENARIO"
+        const val ACTION_SIMULATION = "com.rangandale.appthrottler.action.SIMULATION"
 
         const val EXTRA_PROFILE = "profile"
         const val EXTRA_SCENARIO = "scenario"
         const val EXTRA_SECONDS = "seconds"
+        const val EXTRA_NETWORK = "network"
+        const val EXTRA_SCREEN_OFF = "screen_off"
     }
 }

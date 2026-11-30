@@ -38,8 +38,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rangandale.appthrottler.domain.model.AppTraffic
+import com.rangandale.appthrottler.domain.model.NetworkOverride
 import com.rangandale.appthrottler.domain.model.PresetProfiles
 import com.rangandale.appthrottler.domain.model.ScenarioStatus
+import com.rangandale.appthrottler.domain.model.SimulationOverrides
 import com.rangandale.appthrottler.domain.model.ThrottleConfig
 import com.rangandale.appthrottler.domain.model.ThrottleProfile
 import com.rangandale.appthrottler.presentation.ui.components.RateChart
@@ -151,6 +153,12 @@ fun HomeScreen(
                 onReset = viewModel::resetConnections,
                 onCancel = viewModel::cancelScenario,
             )
+            SimulationCard(
+                simulation = uiState.simulation,
+                onToggleWifi = viewModel::togglePretendWifi,
+                onToggleMobile = viewModel::togglePretendMobile,
+                onToggleScreenOff = viewModel::togglePretendScreenOff,
+            )
         }
 
         ConfigCard(
@@ -169,6 +177,51 @@ fun HomeScreen(
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedButton(onClick = onChooseApps, modifier = Modifier.weight(1f)) { Text("Choose apps") }
             OutlinedButton(onClick = onEditSettings, modifier = Modifier.weight(1f)) { Text("Edit settings") }
+        }
+    }
+}
+
+@Composable
+private fun SimulationCard(
+    simulation: SimulationOverrides,
+    onToggleWifi: () -> Unit,
+    onToggleMobile: () -> Unit,
+    onToggleScreenOff: () -> Unit,
+) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(text = "Simulation", style = MaterialTheme.typography.titleMedium)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip(
+                    selected = simulation.network == NetworkOverride.WIFI,
+                    onClick = onToggleWifi,
+                    label = { Text("Pretend Wi-Fi") },
+                )
+                FilterChip(
+                    selected = simulation.network == NetworkOverride.MOBILE,
+                    onClick = onToggleMobile,
+                    label = { Text("Pretend mobile") },
+                )
+                FilterChip(
+                    selected = simulation.pretendScreenOff,
+                    onClick = onToggleScreenOff,
+                    label = { Text("Pretend screen off") },
+                )
+            }
+            Text(
+                text = if (simulation.isActive) {
+                    "Overrides active — real network and screen updates are ignored for overridden values."
+                } else {
+                    "Test Wi-Fi, mobile-only, or screen-off block rules without changing device settings."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

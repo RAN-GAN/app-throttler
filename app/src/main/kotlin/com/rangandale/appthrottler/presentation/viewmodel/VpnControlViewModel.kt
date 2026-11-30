@@ -12,10 +12,12 @@ import com.rangandale.appthrottler.data.repository.ProfileRepository
 import com.rangandale.appthrottler.data.repository.ScenarioRepository
 import com.rangandale.appthrottler.data.repository.StatsRepository
 import com.rangandale.appthrottler.domain.model.AppRule
+import com.rangandale.appthrottler.domain.model.NetworkOverride
 import com.rangandale.appthrottler.domain.model.NetworkStats
 import com.rangandale.appthrottler.domain.model.PresetProfiles
 import com.rangandale.appthrottler.domain.model.Scenario
 import com.rangandale.appthrottler.domain.model.ScenarioStatus
+import com.rangandale.appthrottler.domain.model.SimulationOverrides
 import com.rangandale.appthrottler.domain.model.asStep
 import com.rangandale.appthrottler.domain.model.ThrottleConfig
 import com.rangandale.appthrottler.domain.model.ThrottleParams
@@ -51,6 +53,8 @@ data class VpnUiState(
     val rateHistory: List<RateSample> = emptyList(),
     /** The scenario step currently overriding the settings, if any. */
     val scenario: ScenarioStatus? = null,
+    /** Simulation overrides for network type and screen state while the VPN is running. */
+    val simulation: SimulationOverrides = SimulationOverrides(),
     /** Scenarios the user created; built-in ones are listed separately. */
     val customScenarios: List<Scenario> = emptyList(),
     /** Non-null while the system VPN consent dialog needs to be shown. */
@@ -129,6 +133,9 @@ class VpnControlViewModel @Inject constructor(
             ThrottleVpnService.scenario.collect { status -> _uiState.update { it.copy(scenario = status) } }
         }
         viewModelScope.launch {
+            ThrottleVpnService.simulation.collect { sim -> _uiState.update { it.copy(simulation = sim) } }
+        }
+        viewModelScope.launch {
             scenarioRepository.scenarios.collect { scenarios -> _uiState.update { it.copy(customScenarios = scenarios) } }
         }
     }
@@ -184,6 +191,23 @@ class VpnControlViewModel @Inject constructor(
     fun goOffline(seconds: Int) = runEvent(PresetProfiles.offline, seconds)
 
     fun cancelScenario() = controller.cancelScenario()
+
+    fun togglePretendWifi() {
+        val current = uiState.value.simulation
+        val nextNetwork = if (current.network == NetworkOverride.WIFI) NetworkOverride.NONE else NetworkOverride.WIFI
+        controller.setSimulation(current.copy(network = nextNetwork))
+    }
+
+    fun togglePretendMobile() {
+        val current = uiState.value.simulation
+        val nextNetwork = if (current.network == NetworkOverride.MOBILE) NetworkOverride.NONE else NetworkOverride.MOBILE
+        controller.setSimulation(current.copy(network = nextNetwork))
+    }
+
+    fun togglePretendScreenOff() {
+        val current = uiState.value.simulation
+        controller.setSimulation(current.copy(pretendScreenOff = !current.pretendScreenOff))
+    }
 
     fun resetConnections() {
         controller.resetConnections()

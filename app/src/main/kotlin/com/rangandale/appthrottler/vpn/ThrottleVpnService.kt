@@ -28,10 +28,12 @@ import com.rangandale.appthrottler.MainActivity
 import com.rangandale.appthrottler.R
 import com.rangandale.appthrottler.data.repository.AppIdentityRepository
 import com.rangandale.appthrottler.data.repository.SessionRepository
+import com.rangandale.appthrottler.domain.model.NetworkOverride
 import com.rangandale.appthrottler.domain.model.PresetProfiles
 import com.rangandale.appthrottler.domain.model.Scenario
 import com.rangandale.appthrottler.domain.model.ScenarioStatus
 import com.rangandale.appthrottler.domain.model.SessionAppTotal
+import com.rangandale.appthrottler.domain.model.SimulationOverrides
 import com.rangandale.appthrottler.domain.model.ThrottleConfig
 import com.rangandale.appthrottler.domain.model.params
 import com.rangandale.appthrottler.logging.ThrottleLogger
@@ -98,7 +100,7 @@ class ThrottleVpnService : VpnService() {
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            policy?.screenOn = intent.action == Intent.ACTION_SCREEN_ON
+            policy?.updateRealScreen(intent.action == Intent.ACTION_SCREEN_ON)
         }
     }
 
@@ -146,6 +148,10 @@ class ThrottleVpnService : VpnService() {
                 }
                 ACTION_RESUME -> {
                     resumeTunnel()
+                    return Service.START_NOT_STICKY
+                }
+                ACTION_SIMULATION -> {
+                    simulationOf(intent)?.let(::applySimulation)
                     return Service.START_NOT_STICKY
                 }
             }
@@ -273,9 +279,19 @@ class ThrottleVpnService : VpnService() {
         updateNotification()
     }
 
+    private fun applySimulation(overrides: SimulationOverrides) {
+        _simulation.value = overrides
+        policy?.overrides = overrides
+        ThrottleLogger.i(
+            TAG,
+            "Simulation overrides: network=${overrides.network.name.lowercase()}, screenOff=${overrides.pretendScreenOff}",
+        )
+    }
+
     private fun stopTunnel() {
         handler.removeCallbacks(rateTick)
         _paused.value = false
+        _simulation.value = SimulationOverrides()
         val capturedStartMs = sessionStartMs
         val capturedProfile = activeProfileName
         sessionStartMs = 0L
@@ -430,7 +446,7 @@ class ThrottleVpnService : VpnService() {
 
     /** Keeps [target] informed about the network type and screen state its rules depend on. */
     private fun watchDeviceState(target: FlowPolicy) {
-        target.screenOn = (getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive
+        target.updateRealScreen((getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive)
         ContextCompat.registerReceiver(
             this,
             screenReceiver,
@@ -445,13 +461,14 @@ class ThrottleVpnService : VpnService() {
         // This app is not routed through its own VPN, so its default network is the real one.
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-                target.onWifi = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-                target.onMobile = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                target.updateRealNetwork(
+                    onWifi = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
+                    onMobile = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
+                )
             }
 
             override fun onLost(network: Network) {
-                target.onWifi = false
-                target.onMobile = false
+                target.updateRealNetwork(onWifi = false, onMobile = false)
             }
         }
         try {
@@ -580,9 +597,12 @@ class ThrottleVpnService : VpnService() {
         private const val ACTION_SCENARIO = "com.rangandale.appthrottler.vpn.action.SCENARIO"
         private const val ACTION_CANCEL_SCENARIO = "com.rangandale.appthrottler.vpn.action.CANCEL_SCENARIO"
         private const val ACTION_RESET_CONNECTIONS = "com.rangandale.appthrottler.vpn.action.RESET_CONNECTIONS"
+        private const val ACTION_SIMULATION = "com.rangandale.appthrottler.vpn.action.SIMULATION"
         private const val EXTRA_SCENARIO = "extra_scenario"
         private const val EXTRA_CONFIG = "extra_config"
         private const val EXTRA_PROFILE_NAME = "extra_profile_name"
+        private const val EXTRA_NETWORK_OVERRIDE = "extra_network_override"
+        private const val EXTRA_SCREEN_OFF = "extra_screen_off"
 
         /** Attributing flows to apps (per-app rules, the connections list) needs Android 10. */
         val canAttributeFlows: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
@@ -603,6 +623,24 @@ class ThrottleVpnService : VpnService() {
         /** The scenario step in force, or null when the configured values apply. */
         private val _scenario = MutableStateFlow<ScenarioStatus?>(null)
         val scenario: StateFlow<ScenarioStatus?> = _scenario.asStateFlow()
+
+        private val _simulation = MutableStateFlow(SimulationOverrides())
+        val simulation: StateFlow<SimulationOverrides> = _simulation.asStateFlow()
+
+        fun simulationIntent(context: Context, overrides: SimulationOverrides): Intent =
+            Intent(context, ThrottleVpnService::class.java).apply {
+                action = ACTION_SIMULATION
+                putExtra(EXTRA_NETWORK_OVERRIDE, overrides.network.name)
+                putExtra(EXTRA_SCREEN_OFF, overrides.pretendScreenOff)
+            }
+
+        private fun simulationOf(intent: Intent): SimulationOverrides? {
+            if (intent.action != ACTION_SIMULATION) return null
+            val networkName = intent.getStringExtra(EXTRA_NETWORK_OVERRIDE)
+            val network = NetworkOverride.entries.firstOrNull { it.name == networkName } ?: NetworkOverride.NONE
+            val screenOff = intent.getBooleanExtra(EXTRA_SCREEN_OFF, false)
+            return SimulationOverrides(network = network, pretendScreenOff = screenOff)
+        }
 
         fun scenarioIntent(context: Context, scenario: Scenario): Intent =
             Intent(context, ThrottleVpnService::class.java).apply {

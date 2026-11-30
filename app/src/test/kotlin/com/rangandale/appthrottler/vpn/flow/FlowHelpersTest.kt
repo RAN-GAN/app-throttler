@@ -1,6 +1,8 @@
 package com.rangandale.appthrottler.vpn.flow
 
 import com.rangandale.appthrottler.domain.model.AppRule
+import com.rangandale.appthrottler.domain.model.NetworkOverride
+import com.rangandale.appthrottler.domain.model.SimulationOverrides
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -150,5 +152,39 @@ class FlowHelpersTest {
         owners.forget(key)
         owners.resolve(key)
         assertEquals(3, lookups)
+    }
+
+    @Test
+    fun `simulation overrides ignore real updates and restore real state when cleared`() {
+        val policy = FlowPolicy(
+            mapOf(
+                1 to AppRule("mobileOnly", block = true, blockOnWifi = false, blockOnMobile = true),
+                2 to AppRule("screenOff", block = true, onlyWhenScreenOff = true),
+            ),
+        )
+        policy.updateRealNetwork(onWifi = true, onMobile = false)
+        policy.updateRealScreen(screenOn = true)
+        assertNull(policy.blockReason(1))
+        assertNull(policy.blockReason(2))
+
+        // Pretend mobile while real network is Wi-Fi -> mobile-only app is blocked.
+        policy.overrides = SimulationOverrides(network = NetworkOverride.MOBILE, pretendScreenOff = false)
+        assertEquals("App blocked on mobile (mobile-only)", policy.blockReason(1))
+
+        // Real network callback arrives while override is active -> ignored.
+        policy.updateRealNetwork(onWifi = true, onMobile = false)
+        assertEquals("App blocked on mobile (mobile-only)", policy.blockReason(1))
+
+        // Pretend screen off while real screen is on -> screen-off rule triggers.
+        policy.overrides = SimulationOverrides(network = NetworkOverride.WIFI, pretendScreenOff = true)
+        assertNull(policy.blockReason(1))
+        assertEquals("App blocked on Wi-Fi while screen was off", policy.blockReason(2))
+        policy.updateRealScreen(screenOn = true)
+        assertEquals("App blocked on Wi-Fi while screen was off", policy.blockReason(2))
+
+        // Clearing overrides restores real Wi-Fi + screen-on state.
+        policy.overrides = SimulationOverrides()
+        assertNull(policy.blockReason(1))
+        assertNull(policy.blockReason(2))
     }
 }

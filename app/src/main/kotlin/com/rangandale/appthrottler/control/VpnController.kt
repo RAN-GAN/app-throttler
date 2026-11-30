@@ -6,6 +6,7 @@ import android.net.VpnService
 import android.os.Build
 import com.rangandale.appthrottler.data.repository.CurrentConfigRepository
 import com.rangandale.appthrottler.domain.model.Scenario
+import com.rangandale.appthrottler.domain.model.SimulationOverrides
 import com.rangandale.appthrottler.domain.model.ThrottleConfig
 import com.rangandale.appthrottler.logging.ThrottleLogger
 import com.rangandale.appthrottler.vpn.ThrottleVpnService
@@ -56,6 +57,8 @@ class VpnController @Inject constructor(
     fun cancelScenario() = send(ThrottleVpnService.cancelScenarioIntent(context))
 
     fun resetConnections() = send(ThrottleVpnService.resetConnectionsIntent(context))
+
+    fun setSimulation(overrides: SimulationOverrides) = send(ThrottleVpnService.simulationIntent(context, overrides))
 
     private fun send(intent: Intent) {
         // Only a running service can act on these; starting it just to be told to stop is

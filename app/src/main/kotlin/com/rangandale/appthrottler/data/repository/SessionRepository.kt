@@ -120,7 +120,8 @@ class SessionRepository @Inject constructor(
         ): SessionSummary {
             val hostAgg = HashMap<String, MutableHostAcc>()
             for (flow in flows) {
-                val host = flow.hostname?.takeIf { it.isNotBlank() } ?: IpPacket.formatAddress(flow.remoteIp)
+                val host = flow.hostname?.takeIf { it.isNotBlank() }
+                    ?: IpPacket.addressOf(flow.remoteIp).hostAddress.orEmpty()
                 val acc = hostAgg.getOrPut(host) { MutableHostAcc() }
                 acc.bytesUp += flow.bytesUp
                 acc.bytesDown += flow.bytesDown
