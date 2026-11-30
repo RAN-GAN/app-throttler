@@ -1,5 +1,6 @@
 package com.rangandale.appthrottler.presentation.ui.screens
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -19,6 +20,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -39,6 +41,7 @@ import com.rangandale.appthrottler.domain.model.AppTraffic
 import com.rangandale.appthrottler.domain.model.PresetProfiles
 import com.rangandale.appthrottler.domain.model.ScenarioStatus
 import com.rangandale.appthrottler.domain.model.ThrottleConfig
+import com.rangandale.appthrottler.domain.model.ThrottleProfile
 import com.rangandale.appthrottler.presentation.ui.components.RateChart
 import com.rangandale.appthrottler.presentation.ui.components.StatChip
 import com.rangandale.appthrottler.presentation.ui.formatBytes
@@ -86,6 +89,18 @@ fun HomeScreen(
                 else -> "Stopped"
             },
             style = MaterialTheme.typography.titleMedium,
+        )
+
+        PresetChipsRow(
+            presets = PresetProfiles.all + uiState.savedProfiles,
+            activeProfileName = uiState.profileName,
+            onSelect = { profile ->
+                if (running && !uiState.hasUnappliedChanges && uiState.profileName == profile.name) {
+                    return@PresetChipsRow
+                }
+                viewModel.loadProfile(profile)
+                if (running) onStartVpn()
+            },
         )
 
         if (uiState.hasUnappliedChanges) {
@@ -178,6 +193,28 @@ private fun PowerButton(running: Boolean, onClick: () -> Unit) {
                 modifier = Modifier.size(48.dp),
             )
             Text(text = if (running) "Stop" else "Start", style = MaterialTheme.typography.titleMedium)
+        }
+    }
+}
+
+@Composable
+private fun PresetChipsRow(
+    presets: List<ThrottleProfile>,
+    activeProfileName: String,
+    onSelect: (ThrottleProfile) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        presets.forEach { profile ->
+            FilterChip(
+                selected = activeProfileName == profile.name,
+                onClick = { onSelect(profile) },
+                label = { Text(profile.name) },
+            )
         }
     }
 }
