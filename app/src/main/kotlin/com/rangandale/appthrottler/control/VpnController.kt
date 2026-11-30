@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.VpnService
 import android.os.Build
+import com.rangandale.appthrottler.data.repository.CurrentConfigRepository
 import com.rangandale.appthrottler.domain.model.Scenario
 import com.rangandale.appthrottler.domain.model.ThrottleConfig
 import com.rangandale.appthrottler.logging.ThrottleLogger
@@ -19,8 +20,10 @@ import javax.inject.Singleton
 @Singleton
 class VpnController @Inject constructor(
     @ApplicationContext private val context: Context,
+    private val currentConfig: CurrentConfigRepository,
 ) {
     val isRunning: Boolean get() = ThrottleVpnService.activeConfig.value != null
+    val isPaused: Boolean get() = ThrottleVpnService.paused.value
 
     /** The system's VPN consent screen, or null if consent was already given. */
     fun consentIntent(): Intent? = VpnService.prepare(context)
@@ -28,7 +31,8 @@ class VpnController @Inject constructor(
     /** Starts the tunnel, or replaces a running one. Returns false if the service could not be started. */
     fun start(config: ThrottleConfig): Boolean {
         return try {
-            val intent = ThrottleVpnService.startIntent(context, config)
+            val profileName = currentConfig.loadProfileName().ifBlank { null }
+            val intent = ThrottleVpnService.startIntent(context, config, profileName)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {
@@ -42,6 +46,10 @@ class VpnController @Inject constructor(
     }
 
     fun stop() = send(ThrottleVpnService.stopIntent(context))
+
+    fun pause() = send(ThrottleVpnService.pauseIntent(context))
+
+    fun resume() = send(ThrottleVpnService.resumeIntent(context))
 
     fun runScenario(scenario: Scenario) = send(ThrottleVpnService.scenarioIntent(context, scenario))
 
@@ -60,7 +68,9 @@ class VpnController @Inject constructor(
         }
     }
 
-    private companion object {
-        const val TAG = "VpnController"
+    companion object {
+        private const val TAG = "VpnController"
+        const val ACTION_PAUSE = ThrottleVpnService.ACTION_PAUSE
+        const val ACTION_RESUME = ThrottleVpnService.ACTION_RESUME
     }
 }

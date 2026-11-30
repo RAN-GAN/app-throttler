@@ -4,6 +4,11 @@
     <string name="notification_channel">Throttling status</string>
     <string name="notification_title">App Throttler is running</string>
     <string name="notification_text">Selected apps are being throttled</string>
+    <string name="notification_status">%1$s · ↓ %2$s/s ↑ %3$s/s</string>
+    <string name="notification_pause">Pause</string>
+    <string name="notification_resume">Resume</string>
+    <string name="notification_paused">Paused</string>
+    <string name="notification_profile_custom">Custom</string>
     <string name="notification_stop">Stop</string>
     <string name="tile_label">Throttle</string>
     <string name="shortcut_start">Start throttling</string>
