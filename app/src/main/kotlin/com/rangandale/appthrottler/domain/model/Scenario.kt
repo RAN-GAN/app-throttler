@@ -15,8 +15,11 @@ data class ScenarioStep(
 data class Scenario(
     val name: String,
     val steps: List<ScenarioStep>,
+    val loopCount: Int = 1,
 ) {
-    val totalSeconds: Int get() = steps.sumOf { it.seconds }
+    /** Guards against 0 when older JSON without `loopCount` is deserialized by Gson. */
+    val effectiveLoopCount: Int get() = loopCount.coerceAtLeast(1)
+    val totalSeconds: Int get() = steps.sumOf { it.seconds } * effectiveLoopCount
 }
 
 /** What a running scenario is doing right now. */

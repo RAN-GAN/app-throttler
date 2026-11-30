@@ -207,9 +207,14 @@ class TcpForwarder(
 
         val uid = owners.resolve(FlowKey(IpPacket.PROTO_TCP, key.srcIp, key.srcPort, key.dstIp, key.dstPort))
         val encryptedDns = key.dstPort == DNS_OVER_TLS_PORT && policy.refusesEncryptedDns
-        if (encryptedDns || policy.blocks(uid)) {
+        val appBlockReason = policy.blockReason(uid)
+        if (encryptedDns || appBlockReason != null) {
             val label = if (encryptedDns) "encrypted DNS (refused so domain rules can apply)" else null
-            FlowRegistry.blocked(IpPacket.PROTO_TCP, uid, key.srcPort, key.dstIp, key.dstPort, hostname = label)
+            val reason = if (encryptedDns) "Encrypted DNS refused so domain rules can apply" else appBlockReason
+            FlowRegistry.blocked(
+                IpPacket.PROTO_TCP, uid, key.srcPort, key.dstIp, key.dstPort,
+                hostname = label, blockReason = reason,
+            )
             sendReset(key, seq = 0, ack = clientIsn + 1, flags = TCP_RST or TCP_ACK)
             return
         }
@@ -299,8 +304,8 @@ class TcpForwarder(
     private fun refusedByHostname(conn: Connection, packet: ByteArray, offset: Int, length: Int): Boolean {
         val host = HostSniffer.hostOf(packet, offset, length) ?: return false
         conn.record.hostname = host
-        if (!policy.blocksDomain(host)) return false
-        abort(conn, FlowState.BLOCKED)
+        val matched = policy.matchedDomain(host) ?: return false
+        abort(conn, FlowState.BLOCKED, blockReason = "Domain rule matched: $matched")
         return true
     }
 
@@ -508,8 +513,9 @@ class TcpForwarder(
             synchronized(conn) {
                 if (conn.closed || conn.state == State.CONNECTING) return@synchronized
                 // A rule can start to apply mid-connection (screen turned off, network changed).
-                if (policy.blocks(conn.uid)) {
-                    abort(conn, FlowState.BLOCKED)
+                val blockReason = policy.blockReason(conn.uid)
+                if (blockReason != null) {
+                    abort(conn, FlowState.BLOCKED, blockReason = blockReason)
                     return@synchronized
                 }
                 val idleMs = now - conn.lastActivityMs
@@ -633,21 +639,21 @@ class TcpForwarder(
     }
 
     /** Resets the client side and drops the connection. */
-    private fun abort(conn: Connection, state: FlowState = FlowState.FAILED) {
+    private fun abort(conn: Connection, state: FlowState = FlowState.FAILED, blockReason: String? = null) {
         if (conn.closed) return
         if (conn.state == State.CONNECTING) {
             sendReset(conn.key, seq = 0, ack = conn.rcvNxt, flags = TCP_RST or TCP_ACK)
         } else {
             sendReset(conn.key, seq = conn.sndNxt, ack = conn.rcvNxt, flags = TCP_RST or TCP_ACK)
         }
-        close(conn, state)
+        close(conn, state, blockReason)
     }
 
-    private fun close(conn: Connection, state: FlowState = FlowState.CLOSED) {
+    private fun close(conn: Connection, state: FlowState = FlowState.CLOSED, blockReason: String? = null) {
         if (conn.closed) return
         conn.closed = true
         connections.remove(conn.key, conn)
-        FlowRegistry.close(conn.record, state)
+        FlowRegistry.close(conn.record, state, blockReason)
         conn.pending.clear()
         conn.pendingBytes = 0
         // Closing the channel also cancels its selection key.

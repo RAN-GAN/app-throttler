@@ -25,6 +25,7 @@ data class FlowSnapshot(
     val endMs: Long,
     /** How often a blocked destination was tried; 1 for everything else. */
     val attempts: Int,
+    val blockReason: String? = null,
 )
 
 data class AppTotals(val uid: Int, val bytesUp: Long, val bytesDown: Long)
@@ -50,6 +51,8 @@ class FlowRecord internal constructor(
         internal set
     @Volatile var attempts: Int = 1
         internal set
+    @Volatile var blockReason: String? = null
+        internal set
 
     fun addUp(bytes: Int) {
         bytesUp.addAndGet(bytes.toLong())
@@ -63,7 +66,7 @@ class FlowRecord internal constructor(
 
     internal fun snapshot() = FlowSnapshot(
         id, protocol, uid, localPort, remoteIp, remotePort, hostname, state,
-        bytesUp.get(), bytesDown.get(), startMs, endMs, attempts,
+        bytesUp.get(), bytesDown.get(), startMs, endMs, attempts, blockReason,
     )
 }
 
@@ -104,16 +107,25 @@ object FlowRegistry {
         return record
     }
 
-    fun close(record: FlowRecord, state: FlowState = FlowState.CLOSED) {
+    fun close(record: FlowRecord, state: FlowState = FlowState.CLOSED, blockReason: String? = null) {
         if (open.remove(record.id) == null) return
         record.state = state
+        if (blockReason != null) record.blockReason = blockReason
         record.endMs = System.currentTimeMillis()
         if (state == FlowState.BLOCKED) blockedAttempts.incrementAndGet()
         synchronized(finished) { remember(record) }
     }
 
     /** Records a refused flow. Repeated attempts at the same destination share one entry. */
-    fun blocked(protocol: Int, uid: Int, localPort: Int, remoteIp: Long, remotePort: Int, hostname: String?) {
+    fun blocked(
+        protocol: Int,
+        uid: Int,
+        localPort: Int,
+        remoteIp: Long,
+        remotePort: Int,
+        hostname: String?,
+        blockReason: String? = null,
+    ) {
         blockedAttempts.incrementAndGet()
         val now = System.currentTimeMillis()
         val key = BlockedKey(protocol, uid, remoteIp, remotePort, hostname)
@@ -122,11 +134,13 @@ object FlowRegistry {
             if (existing != null) {
                 existing.attempts += 1
                 existing.endMs = now
+                if (blockReason != null) existing.blockReason = blockReason
                 return
             }
             val record = newRecord(protocol, uid, localPort, remoteIp, remotePort)
             record.hostname = hostname ?: HostnameCache.get(remoteIp)
             record.state = FlowState.BLOCKED
+            record.blockReason = blockReason
             record.endMs = now
             blockedIndex[key] = record
             remember(record)

@@ -45,6 +45,7 @@ data class ConnectionUi(
     val startMs: Long,
     val endMs: Long,
     val attempts: Int,
+    val blockReason: String? = null,
 )
 
 data class AppOption(val uid: Int, val label: String)
@@ -124,15 +125,9 @@ class ConnectionsViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 context.contentResolver.openOutputStream(destination)!!.bufferedWriter().use { out ->
-                    out.write("app,package,protocol,host,address,port,status,attempts,bytes_received,bytes_sent,started,ended\n")
+                    out.write(CSV_HEADER)
                     for (c in rows) {
-                        val fields = listOf(
-                            c.appLabel, c.packageName.orEmpty(), c.protocol,
-                            if (c.destination == c.address) "" else c.destination, c.address, c.port.toString(),
-                            c.state.name.lowercase(), c.attempts.toString(), c.bytesDown.toString(), c.bytesUp.toString(),
-                            isoTime(c.startMs), if (c.endMs > 0) isoTime(c.endMs) else "",
-                        )
-                        out.write(fields.joinToString(",") { csvField(it) })
+                        out.write(csvRow(c))
                         out.write("\n")
                     }
                 }
@@ -142,9 +137,6 @@ class ConnectionsViewModel @Inject constructor(
             }
         }
     }
-
-    private fun isoTime(epochMs: Long): String =
-        java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", java.util.Locale.US).format(java.util.Date(epochMs))
 
     fun stopCapture() {
         viewModelScope.launch(Dispatchers.IO) { PacketCapture.stop() }
@@ -168,6 +160,7 @@ class ConnectionsViewModel @Inject constructor(
             startMs = flow.startMs,
             endMs = flow.endMs,
             attempts = flow.attempts,
+            blockReason = flow.blockReason,
         )
     }
 
@@ -180,6 +173,22 @@ class ConnectionsViewModel @Inject constructor(
     companion object {
         private const val TAG = "Traffic"
         private const val REFRESH_MS = 1_000L
+
+        internal const val CSV_HEADER =
+            "app,package,protocol,host,address,port,status,attempts,bytes_received,bytes_sent,started,ended,blockReason\n"
+
+        internal fun csvRow(c: ConnectionUi): String {
+            val fields = listOf(
+                c.appLabel, c.packageName.orEmpty(), c.protocol,
+                if (c.destination == c.address) "" else c.destination, c.address, c.port.toString(),
+                c.state.name.lowercase(), c.attempts.toString(), c.bytesDown.toString(), c.bytesUp.toString(),
+                isoTime(c.startMs), if (c.endMs > 0) isoTime(c.endMs) else "", c.blockReason.orEmpty(),
+            )
+            return fields.joinToString(",") { csvField(it) }
+        }
+
+        private fun isoTime(epochMs: Long): String =
+            java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", java.util.Locale.US).format(java.util.Date(epochMs))
 
         /** Quotes a CSV field when it needs it, doubling embedded quotes. */
         internal fun csvField(value: String): String =

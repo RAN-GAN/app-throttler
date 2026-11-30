@@ -209,11 +209,13 @@ class ThrottleVpnService : VpnService() {
         cancelScenario(log = false)
         val steps = scenario.steps.filter { it.seconds > 0 }
         if (steps.isEmpty()) return
-        ThrottleLogger.i(TAG, "Scenario \"${scenario.name}\" started (${steps.size} step(s))")
+        val loops = scenario.effectiveLoopCount
+        val totalSteps = steps.size * loops
+        ThrottleLogger.i(TAG, "Scenario \"${scenario.name}\" started (${steps.size} step(s), ${loops}x)")
 
         fun enter(index: Int) {
             val target = shapers ?: return
-            if (index >= steps.size) {
+            if (index >= totalSteps) {
                 target.overrideAll(null)
                 scenarioStep = null
                 _scenario.value = null
@@ -221,13 +223,13 @@ class ThrottleVpnService : VpnService() {
                 ThrottleLogger.i(TAG, "Scenario \"${scenario.name}\" finished — back to the session settings")
                 return
             }
-            val step = steps[index]
+            val step = steps[index % steps.size]
             _paused.value = false
             target.overrideAll(step.params)
             val durationMs = step.seconds * 1000L
-            _scenario.value = ScenarioStatus(scenario.name, step.label, index, steps.size, System.currentTimeMillis() + durationMs)
+            _scenario.value = ScenarioStatus(scenario.name, step.label, index, totalSteps, System.currentTimeMillis() + durationMs)
             updateNotification()
-            ThrottleLogger.i(TAG, "Scenario step ${index + 1}/${steps.size}: ${step.label} for ${step.seconds} s")
+            ThrottleLogger.i(TAG, "Scenario step ${index + 1}/$totalSteps: ${step.label} for ${step.seconds} s")
             scenarioStep = Runnable { enter(index + 1) }.also { handler.postDelayed(it, durationMs) }
         }
         enter(0)

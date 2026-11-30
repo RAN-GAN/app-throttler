@@ -8,10 +8,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -62,7 +68,7 @@ fun ProfilesScreen(
         onStartVpn()
     }
 
-    var editingScenario by rememberSaveable { mutableStateOf(false) }
+    var scenarioEdit by remember { mutableStateOf<ScenarioEditRequest?>(null) }
 
     LazyColumn(
         modifier = Modifier
@@ -117,7 +123,9 @@ fun ProfilesScreen(
             ScenarioCard(
                 scenario = scenario,
                 canRun = uiState.isVpnRunning,
+                isBuiltIn = false,
                 onRun = { viewModel.runScenario(scenario) },
+                onEdit = { scenarioEdit = ScenarioEditRequest(scenario, isBuiltIn = false) },
                 onDelete = { viewModel.deleteScenario(scenario) },
             )
         }
@@ -125,29 +133,44 @@ fun ProfilesScreen(
             ScenarioCard(
                 scenario = scenario,
                 canRun = uiState.isVpnRunning,
+                isBuiltIn = true,
                 onRun = { viewModel.runScenario(scenario) },
+                onEdit = { scenarioEdit = ScenarioEditRequest(scenario, isBuiltIn = true) },
                 onDelete = null,
             )
         }
         item {
-            OutlinedButton(onClick = { editingScenario = true }) { Text("New scenario") }
+            OutlinedButton(onClick = { scenarioEdit = ScenarioEditRequest(initial = null, isBuiltIn = false) }) {
+                Text("New scenario")
+            }
         }
     }
 
-    if (editingScenario) {
+    scenarioEdit?.let { request ->
         ScenarioEditor(
+            initial = request.initial,
+            isBuiltIn = request.isBuiltIn,
             profiles = uiState.savedProfiles + PresetProfiles.all,
-            onDismiss = { editingScenario = false },
+            onDismiss = { scenarioEdit = null },
             onSave = { scenario ->
-                editingScenario = false
+                scenarioEdit = null
                 viewModel.saveScenario(scenario)
             },
         )
     }
 }
 
+private data class ScenarioEditRequest(val initial: Scenario?, val isBuiltIn: Boolean)
+
 @Composable
-private fun ScenarioCard(scenario: Scenario, canRun: Boolean, onRun: () -> Unit, onDelete: (() -> Unit)?) {
+private fun ScenarioCard(
+    scenario: Scenario,
+    canRun: Boolean,
+    isBuiltIn: Boolean,
+    onRun: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: (() -> Unit)?,
+) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 16.dp),
@@ -168,12 +191,21 @@ private fun ScenarioCard(scenario: Scenario, canRun: Boolean, onRun: () -> Unit,
                 }
             }
             Text(text = scenario.steps.joinToString(" → ") { "${it.label} ${it.seconds} s" })
+            val totalLabel = if (scenario.effectiveLoopCount > 1) {
+                "${scenario.totalSeconds} s in total (${scenario.effectiveLoopCount}×)"
+            } else {
+                "${scenario.totalSeconds} s in total"
+            }
             Text(
-                text = "${scenario.totalSeconds} s in total",
+                text = totalLabel,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Row(modifier = Modifier.padding(top = 8.dp)) {
+            Row(
+                modifier = Modifier.padding(top = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Button(onClick = onRun, enabled = canRun) { Text(if (canRun) "Run" else "Start the VPN to run") }
+                OutlinedButton(onClick = onEdit) { Text(if (isBuiltIn) "Duplicate" else "Edit") }
             }
         }
     }
@@ -181,27 +213,122 @@ private fun ScenarioCard(scenario: Scenario, canRun: Boolean, onRun: () -> Unit,
 
 @Composable
 private fun ScenarioEditor(
+    initial: Scenario?,
+    isBuiltIn: Boolean,
     profiles: List<ThrottleProfile>,
     onDismiss: () -> Unit,
     onSave: (Scenario) -> Unit,
 ) {
-    var name by remember { mutableStateOf("") }
-    val steps = remember { mutableStateListOf<ScenarioStep>() }
+    var name by remember {
+        mutableStateOf(
+            when {
+                initial == null -> ""
+                isBuiltIn -> "${initial.name} (copy)"
+                else -> initial.name
+            },
+        )
+    }
+    val steps = remember {
+        mutableStateListOf<ScenarioStep>().apply {
+            initial?.steps?.let(::addAll)
+        }
+    }
+    var loopsText by remember { mutableStateOf((initial?.effectiveLoopCount ?: 1).toString()) }
     var selected by remember { mutableStateOf(profiles.first()) }
     var seconds by remember { mutableStateOf("30") }
     var menuOpen by remember { mutableStateOf(false) }
+
     val duration = seconds.toIntOrNull()?.takeIf { it in 1..3600 }
+    val loopCount = loopsText.toIntOrNull()?.takeIf { it in 1..99 }
+    val stepSeconds = steps.sumOf { it.seconds }
+    val totalSeconds = stepSeconds * (loopCount ?: 1)
+    val trimmedName = name.trim()
+    val collidesWithBuiltIn = BuiltInScenarios.all.any { it.name.equals(trimmedName, ignoreCase = true) }
+    val saveAsNew = isBuiltIn || (initial != null && trimmedName != initial.name)
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("New scenario") },
+        title = {
+            Column {
+                Text(
+                    when {
+                        initial == null -> "New scenario"
+                        isBuiltIn -> "Duplicate scenario"
+                        else -> "Edit scenario"
+                    },
+                )
+                Text(
+                    text = if ((loopCount ?: 1) > 1) "$stepSeconds s × $loopCount = $totalSeconds s total"
+                    else "$totalSeconds s total",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name") }, singleLine = true)
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("Name") },
+                        isError = collidesWithBuiltIn,
+                        supportingText = if (collidesWithBuiltIn) {
+                            { Text("Choose a new name") }
+                        } else {
+                            null
+                        },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = loopsText,
+                        onValueChange = { loopsText = it.filter(Char::isDigit).take(2) },
+                        label = { Text("Loops") },
+                        isError = loopCount == null,
+                        singleLine = true,
+                        modifier = Modifier.weight(0.42f),
+                    )
+                }
                 steps.forEachIndexed { index, step ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(text = "${index + 1}. ${step.label} for ${step.seconds} s", modifier = Modifier.weight(1f))
-                        IconButton(onClick = { steps.removeAt(index) }) {
+                        Text(
+                            text = "${index + 1}. ${step.label} (${step.seconds} s)",
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(
+                            onClick = {
+                                val moved = steps.removeAt(index)
+                                steps.add(index - 1, moved)
+                            },
+                            enabled = index > 0,
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Move step ${index + 1} up")
+                        }
+                        IconButton(
+                            onClick = {
+                                val moved = steps.removeAt(index)
+                                steps.add(index + 1, moved)
+                            },
+                            enabled = index < steps.lastIndex,
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Move step ${index + 1} down")
+                        }
+                        IconButton(
+                            onClick = { steps.add(index + 1, step.copy()) },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = "Duplicate step ${index + 1}")
+                        }
+                        IconButton(
+                            onClick = { steps.removeAt(index) },
+                            modifier = Modifier.size(32.dp),
+                        ) {
                             Icon(Icons.Default.Delete, contentDescription = "Remove step ${index + 1}")
                         }
                     }
@@ -233,9 +360,9 @@ private fun ScenarioEditor(
         },
         confirmButton = {
             TextButton(
-                onClick = { onSave(Scenario(name.trim(), steps.toList())) },
-                enabled = name.isNotBlank() && steps.isNotEmpty(),
-            ) { Text("Save") }
+                onClick = { onSave(Scenario(trimmedName, steps.toList(), loopCount ?: 1)) },
+                enabled = trimmedName.isNotEmpty() && !collidesWithBuiltIn && steps.isNotEmpty() && loopCount != null,
+            ) { Text(if (saveAsNew) "Save as new" else "Save") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )

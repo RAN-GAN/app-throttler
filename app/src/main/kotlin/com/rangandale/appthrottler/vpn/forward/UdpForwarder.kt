@@ -109,9 +109,13 @@ class UdpForwarder(
         val uid = session?.uid
             ?: owners.resolve(FlowKey(IpPacket.PROTO_UDP, key.srcIp, key.srcPort, key.dstIp, key.dstPort))
 
-        if (policy.blocks(uid)) {
-            session?.let { closeSession(it, FlowState.BLOCKED) }
-            FlowRegistry.blocked(IpPacket.PROTO_UDP, uid, key.srcPort, key.dstIp, key.dstPort, hostname = null)
+        val appBlockReason = policy.blockReason(uid)
+        if (appBlockReason != null) {
+            session?.let { closeSession(it, FlowState.BLOCKED, blockReason = appBlockReason) }
+            FlowRegistry.blocked(
+                IpPacket.PROTO_UDP, uid, key.srcPort, key.dstIp, key.dstPort,
+                hostname = null, blockReason = appBlockReason,
+            )
             return
         }
         if (key.dstPort == DNS_PORT && refusedDnsQuery(key, uid, packet, dataStart, dataLen)) return
@@ -132,8 +136,11 @@ class UdpForwarder(
     /** Answers a query for a blocked domain with NXDOMAIN instead of forwarding it. */
     private fun refusedDnsQuery(key: UdpKey, uid: Int, packet: ByteArray, dataStart: Int, dataLen: Int): Boolean {
         val name = DnsMessage.questionName(packet, dataStart, dataLen) ?: return false
-        if (!policy.blocksDomain(name)) return false
-        FlowRegistry.blocked(IpPacket.PROTO_UDP, uid, key.srcPort, key.dstIp, key.dstPort, hostname = name)
+        val matched = policy.matchedDomain(name) ?: return false
+        FlowRegistry.blocked(
+            IpPacket.PROTO_UDP, uid, key.srcPort, key.dstIp, key.dstPort,
+            hostname = name, blockReason = "Domain rule matched: $matched",
+        )
         val reply = DnsMessage.nxDomainFor(packet, dataStart, dataLen)
         IpPacket.buildUdp(key.dstIp, key.dstPort, key.srcIp, key.srcPort, reply, reply.size, mtu)
             .forEach { tun.write(it, uid) }
@@ -163,10 +170,10 @@ class UdpForwarder(
         }
     }
 
-    private fun closeSession(session: Session, state: FlowState = FlowState.CLOSED) {
+    private fun closeSession(session: Session, state: FlowState = FlowState.CLOSED, blockReason: String? = null) {
         sessions.remove(session.key, session)
         session.channel.runCatching { close() }
-        FlowRegistry.close(session.record, state)
+        FlowRegistry.close(session.record, state, blockReason)
         // The source port may be reused by another app later.
         val key = session.key
         owners.forget(FlowKey(IpPacket.PROTO_UDP, key.srcIp, key.srcPort, key.dstIp, key.dstPort))

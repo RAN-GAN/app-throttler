@@ -523,6 +523,22 @@ class ForwarderTest {
         assertEquals(FlowState.BLOCKED, blocked.state)
         assertEquals(2, blocked.attempts)
         assertEquals(2L, FlowRegistry.totalBlockedAttempts)
+        assertEquals("App blocked on Wi-Fi", blocked.blockReason)
+    }
+
+    @Test
+    fun `tcp block reason names mobile-only rule`() {
+        val policy = FlowPolicy(mapOf(appUid to AppRule("app", block = true, blockOnWifi = false, blockOnMobile = true)))
+        policy.onMobile = true
+        val forwarder = startTcp(policy = policy)
+        val server = listen().also { it.soTimeout = 300 }
+
+        forwarder.fromClient(server.localPort, seq = 10, ack = 0, flags = TCP_SYN)
+        assertTrue(nextPacket().has(TCP_RST))
+
+        val blocked = FlowRegistry.snapshot().single()
+        assertEquals(FlowState.BLOCKED, blocked.state)
+        assertEquals("App blocked on mobile (mobile-only)", blocked.blockReason)
     }
 
     @Test
@@ -552,6 +568,7 @@ class ForwarderTest {
         val flow = FlowRegistry.snapshot().single()
         assertEquals(FlowState.BLOCKED, flow.state)
         assertEquals("ads.example.org", flow.hostname)
+        assertEquals("Domain rule matched: example.org", flow.blockReason)
     }
 
     @Test
@@ -579,7 +596,9 @@ class ForwarderTest {
         assertEquals(0x34, reply.payload[1].toInt())
         assertTrue(reply.payload[2].toInt() and 0x80 != 0) // a response
         assertEquals(3, reply.payload[3].toInt() and 0x0F) // NXDOMAIN
-        assertEquals("cdn.tracker.test", FlowRegistry.snapshot().single().hostname)
+        val dnsFlow = FlowRegistry.snapshot().single()
+        assertEquals("cdn.tracker.test", dnsFlow.hostname)
+        assertEquals("Domain rule matched: tracker.test", dnsFlow.blockReason)
         assertTrue(runCatching { server.receive(DatagramPacket(ByteArray(8), 8)) }.isFailure)
     }
 
@@ -591,7 +610,9 @@ class ForwarderTest {
         val data = "ping".toByteArray()
         forwarder.forward(IpPacket.buildUdp(clientIp, clientPort, serverIp, server.localPort, data, data.size, mtu = 1500).single())
         assertTrue(runCatching { server.receive(DatagramPacket(ByteArray(8), 8)) }.isFailure)
-        assertEquals(FlowState.BLOCKED, FlowRegistry.snapshot().single().state)
+        val blocked = FlowRegistry.snapshot().single()
+        assertEquals(FlowState.BLOCKED, blocked.state)
+        assertEquals("App blocked on Wi-Fi", blocked.blockReason)
     }
 
     @Test

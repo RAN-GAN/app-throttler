@@ -24,7 +24,10 @@ class ScenarioRepository @Inject constructor(
     val scenarios: StateFlow<List<Scenario>> = _scenarios.asStateFlow()
 
     private fun read(): List<Scenario> = try {
-        prefs.getString(KEY, null)?.let { gson.fromJson<List<Scenario>>(it, type) } ?: emptyList()
+        prefs.getString(KEY, null)
+            ?.let { gson.fromJson<List<Scenario>>(it, type) }
+            ?.map { it.copy(loopCount = it.effectiveLoopCount) }
+            ?: emptyList()
     } catch (e: Exception) {
         emptyList()
     }

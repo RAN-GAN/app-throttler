@@ -1,5 +1,6 @@
 package com.rangandale.appthrottler.vpn.flow
 
+import com.rangandale.appthrottler.domain.model.AppRule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -77,12 +78,29 @@ class FlowHelpersTest {
     fun `blocked domains match themselves and their subdomains only`() {
         val policy = FlowPolicy(blockedDomains = listOf(" *.Example.com ", "https://tracker.test/path", "", "bad domain"))
         assertTrue(policy.blocksDomain("example.com"))
-        assertTrue(policy.blocksDomain("a.b.EXAMPLE.com."))
-        assertTrue(policy.blocksDomain("tracker.test"))
+        assertEquals("example.com", policy.matchedDomain("a.b.EXAMPLE.com."))
+        assertEquals("tracker.test", policy.matchedDomain("tracker.test"))
         assertFalse(policy.blocksDomain("notexample.com"))
-        assertFalse(policy.blocksDomain("example.com.evil.org"))
+        assertNull(policy.matchedDomain("example.com.evil.org"))
         assertFalse(policy.blocksDomain("com"))
         assertFalse(FlowPolicy().blocksDomain("example.com"))
+    }
+
+    @Test
+    fun `app block reason reflects network type and screen state`() {
+        val mobileOnly = FlowPolicy(mapOf(1 to AppRule("app", block = true, blockOnWifi = false, blockOnMobile = true)))
+        mobileOnly.onWifi = true
+        assertNull(mobileOnly.blockReason(1))
+        mobileOnly.onWifi = false
+        mobileOnly.onMobile = true
+        assertEquals("App blocked on mobile (mobile-only)", mobileOnly.blockReason(1))
+
+        val screenOff = FlowPolicy(mapOf(2 to AppRule("app2", block = true, onlyWhenScreenOff = true)))
+        screenOff.onWifi = true
+        screenOff.screenOn = true
+        assertNull(screenOff.blockReason(2))
+        screenOff.screenOn = false
+        assertEquals("App blocked on Wi-Fi while screen was off", screenOff.blockReason(2))
     }
 
     @Test

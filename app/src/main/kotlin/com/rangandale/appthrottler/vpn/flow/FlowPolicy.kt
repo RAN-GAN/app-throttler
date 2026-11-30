@@ -26,26 +26,33 @@ class FlowPolicy(
     val hasRules: Boolean get() = rulesByUid.values.any { it.block } || domains.isNotEmpty()
 
     /** Whether flows of [uid] are refused right now. Unknown apps are never blocked. */
-    fun blocks(uid: Int): Boolean {
-        val rule = rulesByUid[uid] ?: return false
-        if (!rule.block) return false
-        if (rule.onlyWhenScreenOff && screenOn) return false
-        return when {
-            onWifi -> rule.blockOnWifi
-            onMobile -> rule.blockOnMobile
+    fun blocks(uid: Int): Boolean = blockReason(uid) != null
+
+    /** Human-readable reason why [uid] is currently blocked, or null if it is allowed. */
+    fun blockReason(uid: Int): String? {
+        val rule = rulesByUid[uid] ?: return null
+        if (!rule.block) return null
+        if (rule.onlyWhenScreenOff && screenOn) return null
+        val networkReason = when {
+            onWifi -> if (!rule.blockOnWifi) return null else if (!rule.blockOnMobile) "App blocked on Wi-Fi (Wi-Fi-only)" else "App blocked on Wi-Fi"
+            onMobile -> if (!rule.blockOnMobile) return null else if (!rule.blockOnWifi) "App blocked on mobile (mobile-only)" else "App blocked on mobile"
             // Some other transport (e.g. Ethernet): block only apps that are blocked everywhere.
-            else -> rule.blockOnWifi && rule.blockOnMobile
+            else -> if (rule.blockOnWifi && rule.blockOnMobile) "App blocked on this network" else return null
         }
+        return if (rule.onlyWhenScreenOff) "$networkReason while screen was off" else networkReason
     }
 
     /** Whether [hostname] is a blocked domain or a subdomain of one. */
-    fun blocksDomain(hostname: String): Boolean {
-        if (domains.isEmpty()) return false
-        var name = normalizeDomain(hostname) ?: return false
+    fun blocksDomain(hostname: String): Boolean = matchedDomain(hostname) != null
+
+    /** The blocked domain rule that matched [hostname], or null if [hostname] is allowed. */
+    fun matchedDomain(hostname: String): String? {
+        if (domains.isEmpty()) return null
+        var name = normalizeDomain(hostname) ?: return null
         while (true) {
-            if (name in domains) return true
+            if (name in domains) return name
             val dot = name.indexOf('.')
-            if (dot < 0) return false
+            if (dot < 0) return null
             name = name.substring(dot + 1)
         }
     }

@@ -272,6 +272,7 @@ private fun ConnectionDetails(
                 DetailRow("Address", hostAndPort(connection.address, connection.port))
                 DetailRow("Protocol", connection.protocol)
                 DetailRow("Status", stateLabel(connection))
+                connection.blockReason?.let { DetailRow("Reason", it) }
                 DetailRow("Received", formatBytes(connection.bytesDown))
                 DetailRow("Sent", formatBytes(connection.bytesUp))
                 DetailRow("Started", formatClockTime(connection.startMs))
