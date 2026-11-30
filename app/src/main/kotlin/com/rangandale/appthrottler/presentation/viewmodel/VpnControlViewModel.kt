@@ -299,6 +299,32 @@ class VpnControlViewModel @Inject constructor(
         }
     }
 
+    fun selectApps(packageNames: Collection<String>) {
+        if (packageNames.isEmpty()) return
+        updateState { state ->
+            val config = state.currentConfig
+            val selected = (config.selectedApps.toSet() + packageNames).sorted()
+            if (selected == config.selectedApps) return@updateState state
+            state.copy(currentConfig = config.copy(selectedApps = selected))
+        }
+    }
+
+    fun clearApps(packageNames: Collection<String>) {
+        if (packageNames.isEmpty()) return
+        val toRemove = packageNames.toSet()
+        updateState { state ->
+            val config = state.currentConfig
+            val selected = config.selectedApps.filterNot { it in toRemove }
+            if (selected.size == config.selectedApps.size) return@updateState state
+            state.copy(
+                currentConfig = config.copy(
+                    selectedApps = selected,
+                    appRules = config.appRules.filter { it.packageName !in toRemove },
+                ),
+            )
+        }
+    }
+
     fun clearSelectedApps() {
         updateState { it.copy(currentConfig = it.currentConfig.copy(selectedApps = emptyList(), appRules = emptyList())) }
     }

@@ -1,5 +1,6 @@
 package com.rangandale.appthrottler.presentation.ui.screens
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,8 +14,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -22,6 +25,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -44,6 +48,7 @@ import com.rangandale.appthrottler.domain.model.PresetProfiles
 import com.rangandale.appthrottler.domain.model.ThrottleProfile
 import com.rangandale.appthrottler.presentation.ui.components.AppIcon
 import com.rangandale.appthrottler.presentation.viewmodel.AppListViewModel
+import com.rangandale.appthrottler.presentation.viewmodel.AppSortOrder
 import com.rangandale.appthrottler.presentation.viewmodel.VpnControlViewModel
 import com.rangandale.appthrottler.vpn.ThrottleVpnService
 
@@ -57,7 +62,9 @@ fun AppListScreen(
     val vpnState by vpnViewModel.uiState.collectAsState()
     val config = vpnState.currentConfig
     val selected = config.selectedApps
-    val apps = uiState.filteredApps
+    val selectedSet = remember(selected) { selected.toSet() }
+    val apps = remember(uiState, selectedSet) { uiState.visibleApps(selectedSet) }
+    val shownPackages = remember(apps) { apps.map { it.packageName } }
     val blockedCount = config.appRules.count { it.block }
     val profiles = vpnState.savedProfiles + PresetProfiles.all
 
@@ -96,8 +103,76 @@ fun AppListScreen(
             modifier = Modifier.fillMaxWidth(),
             placeholder = { Text("Search apps…") },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            trailingIcon = {
+                if (uiState.query.isNotEmpty()) {
+                    IconButton(onClick = { appListViewModel.setQuery("") }) {
+                        Icon(Icons.Default.Close, contentDescription = "Clear search")
+                    }
+                }
+            },
             singleLine = true,
         )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            var sortMenuOpen by remember { mutableStateOf(false) }
+            Box {
+                FilterChip(
+                    selected = uiState.sortOrder != AppSortOrder.NAME,
+                    onClick = { sortMenuOpen = true },
+                    label = { Text("Sort: ${uiState.sortOrder.label}") },
+                )
+                DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
+                    AppSortOrder.entries.forEach { order ->
+                        DropdownMenuItem(
+                            text = { Text(order.label) },
+                            onClick = {
+                                appListViewModel.setSortOrder(order)
+                                sortMenuOpen = false
+                            },
+                        )
+                    }
+                }
+            }
+            FilterChip(
+                selected = uiState.selectedOnly,
+                onClick = { appListViewModel.setSelectedOnly(!uiState.selectedOnly) },
+                label = { Text("Selected only") },
+            )
+        }
+
+        if (!uiState.isLoading && uiState.apps.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "${apps.size} shown",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = { vpnViewModel.selectApps(shownPackages) },
+                        enabled = shownPackages.any { it !in selectedSet },
+                    ) {
+                        Text("Select all shown")
+                    }
+                    TextButton(
+                        onClick = { vpnViewModel.clearApps(shownPackages) },
+                        enabled = shownPackages.any { it in selectedSet },
+                    ) {
+                        Text("Clear shown")
+                    }
+                }
+            }
+        }
 
         when {
             uiState.isLoading -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -105,7 +180,12 @@ fun AppListScreen(
             }
             apps.isEmpty() -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
-                    text = if (uiState.query.isBlank()) "No apps found" else "No apps match \"${uiState.query}\"",
+                    text = when {
+                        uiState.apps.isEmpty() -> "No apps found"
+                        uiState.selectedOnly && uiState.query.isBlank() -> "No selected apps"
+                        uiState.selectedOnly -> "No selected apps match \"${uiState.query}\""
+                        else -> "No apps match \"${uiState.query}\""
+                    },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -116,7 +196,7 @@ fun AppListScreen(
                 items(apps, key = { it.packageName }) { app ->
                     AppRow(
                         app = app,
-                        checked = app.packageName in selected,
+                        checked = app.packageName in selectedSet,
                         rule = config.ruleFor(app.packageName),
                         profiles = profiles,
                         onToggle = { vpnViewModel.toggleSelectedApp(app.packageName) },
