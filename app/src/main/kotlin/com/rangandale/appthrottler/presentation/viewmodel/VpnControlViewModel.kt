@@ -23,6 +23,7 @@ import com.rangandale.appthrottler.domain.model.ThrottleConfig
 import com.rangandale.appthrottler.domain.model.ThrottleParams
 import com.rangandale.appthrottler.domain.model.ThrottleProfile
 import com.rangandale.appthrottler.logging.ThrottleLogger
+import com.rangandale.appthrottler.vpn.flow.DomainImportResult
 import com.rangandale.appthrottler.vpn.flow.FlowPolicy
 import com.rangandale.appthrottler.vpn.ThrottleVpnService
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -59,6 +60,8 @@ data class VpnUiState(
     val customScenarios: List<Scenario> = emptyList(),
     /** Non-null while the system VPN consent dialog needs to be shown. */
     val vpnPermissionIntent: Intent? = null,
+    /** Non-null while the user is confirming a parsed domain blocklist import. */
+    val pendingDomainImport: DomainImportResult? = null,
     /** One-shot message for the snackbar. */
     val message: String? = null,
 ) {
@@ -396,6 +399,43 @@ class VpnControlViewModel @Inject constructor(
         updateState { state ->
             state.copy(currentConfig = state.currentConfig.copy(blockedDomains = state.currentConfig.blockedDomains - domain))
         }
+    }
+
+    fun previewBlockedDomainsImport(source: Uri) {
+        val existing = uiState.value.currentConfig.blockedDomains.toSet()
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openInputStream(source)!!.bufferedReader().use { reader ->
+                        FlowPolicy.parseBlocklist(reader.lineSequence(), existingDomains = existing)
+                    }
+                }.getOrNull()
+            }
+            if (result == null) {
+                showMessage("Could not read blocklist file")
+                return@launch
+            }
+            _uiState.update { it.copy(pendingDomainImport = result) }
+        }
+    }
+
+    fun confirmBlockedDomainsImport() {
+        val pending = uiState.value.pendingDomainImport ?: return
+        updateState { state ->
+            val merged = (state.currentConfig.blockedDomains + pending.toAdd)
+                .distinct()
+                .sorted()
+                .take(FlowPolicy.MAX_BLOCKED_DOMAINS)
+            state.copy(
+                currentConfig = state.currentConfig.copy(blockedDomains = merged),
+                pendingDomainImport = null,
+            )
+        }
+        showMessage("Added ${pending.toAdd.size}, skipped ${pending.skipped}")
+    }
+
+    fun dismissBlockedDomainsImport() {
+        _uiState.update { it.copy(pendingDomainImport = null) }
     }
 
     /**

@@ -104,6 +104,10 @@ class FlowPolicy(
     }
 
     companion object {
+        const val MAX_BLOCKED_DOMAINS = 10_000
+        private val WHITESPACE = Regex("\\s+")
+        private val LOOPBACK_HOSTS = setOf("localhost.localdomain")
+
         /** Lower-cases a user-entered domain and strips wildcards, schemes, paths and dots. */
         fun normalizeDomain(input: String): String? {
             val name = input.trim().lowercase()
@@ -114,5 +118,76 @@ class FlowPolicy(
                 .trim('.')
             return name.takeIf { it.isNotEmpty() && it.none(Char::isWhitespace) }
         }
+
+        /**
+         * Parses hosts files (`0.0.0.0 example.com`), plain domain lists, or AdBlock rules
+         * (`||example.com^`), ignoring `#`/`!` comments and blanks, deduplicating, and capping
+         * total blocked domains at [maxTotal].
+         */
+        fun parseBlocklist(
+            lines: Sequence<String>,
+            existingDomains: Set<String> = emptySet(),
+            maxTotal: Int = MAX_BLOCKED_DOMAINS,
+        ): DomainImportResult {
+            val remainingCapacity = (maxTotal - existingDomains.size).coerceAtLeast(0)
+            val added = LinkedHashSet<String>()
+            var skipped = 0
+
+            for (rawLine in lines) {
+                val trimmed = rawLine.trim()
+                if (trimmed.isEmpty() || trimmed.startsWith('#') || trimmed.startsWith('!') || trimmed.startsWith('[')) {
+                    continue
+                }
+                if (trimmed.startsWith("@@") || "##" in trimmed || "#@#" in trimmed || "#?#" in trimmed) {
+                    skipped++
+                    continue
+                }
+                val content = trimmed.substringBefore('#').trim()
+                if (content.isEmpty()) continue
+
+                val candidates = extractCandidates(content)
+                if (candidates.isEmpty()) {
+                    skipped++
+                    continue
+                }
+                for (candidate in candidates) {
+                    val domain = normalizeDomain(candidate)
+                    val isValid = domain != null &&
+                        '.' in domain &&
+                        !domain.all { it.isDigit() || it == '.' } &&
+                        domain !in LOOPBACK_HOSTS
+                    if (!isValid || domain in existingDomains || domain in added || added.size >= remainingCapacity) {
+                        skipped++
+                    } else {
+                        added.add(domain!!)
+                    }
+                }
+            }
+            return DomainImportResult(toAdd = added.toList(), skipped = skipped)
+        }
+
+        private fun extractCandidates(line: String): List<String> {
+            if (line.startsWith("@@") || "##" in line || "#@#" in line || "#?#" in line) {
+                return emptyList()
+            }
+            if (line.startsWith("||")) {
+                val rule = line.removePrefix("||").substringBefore('^').substringBefore('$')
+                return listOf(rule)
+            }
+            val parts = line.split(WHITESPACE)
+            return when {
+                parts.size >= 2 && isHostIp(parts[0]) -> parts.drop(1)
+                parts.size == 1 -> parts
+                else -> emptyList()
+            }
+        }
+
+        private fun isHostIp(token: String): Boolean =
+            ':' in token || token.all { it.isDigit() || it == '.' }
     }
 }
+
+data class DomainImportResult(
+    val toAdd: List<String>,
+    val skipped: Int,
+)

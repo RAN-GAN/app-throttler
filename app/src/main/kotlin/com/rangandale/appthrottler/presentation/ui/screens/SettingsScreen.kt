@@ -40,6 +40,7 @@ import com.rangandale.appthrottler.presentation.ui.components.SliderControl
 import com.rangandale.appthrottler.presentation.ui.formatPacketLoss
 import com.rangandale.appthrottler.presentation.ui.formatSpeedLimit
 import com.rangandale.appthrottler.presentation.viewmodel.VpnControlViewModel
+import com.rangandale.appthrottler.vpn.flow.DomainImportResult
 import kotlin.math.roundToInt
 
 @Composable
@@ -121,6 +122,7 @@ fun SettingsScreen(
             domains = config.blockedDomains,
             onAdd = viewModel::addBlockedDomain,
             onRemove = viewModel::removeBlockedDomain,
+            onImport = viewModel::previewBlockedDomainsImport,
         )
 
         HorizontalDivider()
@@ -144,6 +146,14 @@ fun SettingsScreen(
                 )
             }
         }
+    }
+
+    uiState.pendingDomainImport?.let { pending ->
+        ImportDomainsDialog(
+            result = pending,
+            onDismiss = viewModel::dismissBlockedDomainsImport,
+            onConfirm = viewModel::confirmBlockedDomainsImport,
+        )
     }
 
     if (showSaveDialog) {
@@ -184,11 +194,32 @@ private fun ShareSetup(onExport: (android.net.Uri) -> Unit, onImport: (android.n
 }
 
 @Composable
-private fun BlockedDomains(domains: List<String>, onAdd: (String) -> Boolean, onRemove: (String) -> Unit) {
+private fun BlockedDomains(
+    domains: List<String>,
+    onAdd: (String) -> Boolean,
+    onRemove: (String) -> Unit,
+    onImport: (android.net.Uri) -> Unit,
+) {
     var input by rememberSaveable { mutableStateOf("") }
+    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) onImport(uri)
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(text = "Blocked domains", style = MaterialTheme.typography.titleSmall)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = if (domains.isEmpty()) "Blocked domains" else "Blocked domains (${domains.size})",
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedButton(onClick = { importer.launch(arrayOf("text/plain", "text/*", "*/*")) }) {
+                Text("Import")
+            }
+        }
         Text(
             text = "Selected apps cannot reach these domains or their subdomains. " +
                 "Apps that use encrypted DNS and hide the host name can get around this.",
@@ -205,7 +236,7 @@ private fun BlockedDomains(domains: List<String>, onAdd: (String) -> Boolean, on
             )
             Button(onClick = { if (onAdd(input)) input = "" }, enabled = input.isNotBlank()) { Text("Add") }
         }
-        domains.forEach { domain ->
+        domains.take(MAX_VISIBLE_BLOCKED_DOMAINS).forEach { domain ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(text = domain, modifier = Modifier.weight(1f))
                 IconButton(onClick = { onRemove(domain) }) {
@@ -213,7 +244,41 @@ private fun BlockedDomains(domains: List<String>, onAdd: (String) -> Boolean, on
                 }
             }
         }
+        if (domains.size > MAX_VISIBLE_BLOCKED_DOMAINS) {
+            Text(
+                text = "Showing first $MAX_VISIBLE_BLOCKED_DOMAINS of ${domains.size} blocked domains",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
+}
+
+@Composable
+private fun ImportDomainsDialog(
+    result: DomainImportResult,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Import blocked domains") },
+        text = {
+            Text(
+                if (result.toAdd.isEmpty()) {
+                    "No new domains to import (${result.skipped} skipped)."
+                } else {
+                    "Ready to add ${result.toAdd.size} domains (${result.skipped} skipped)."
+                },
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm, enabled = result.toAdd.isNotEmpty()) { Text("Import") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
 }
 
 @Composable
@@ -252,3 +317,4 @@ private fun SaveProfileDialog(
 private const val MAX_LATENCY_MS = 2_000f
 private const val MAX_JITTER_MS = 500f
 private const val MAX_PACKET_LOSS_PERCENT = 30f
+private const val MAX_VISIBLE_BLOCKED_DOMAINS = 50

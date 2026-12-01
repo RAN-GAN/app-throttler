@@ -89,6 +89,53 @@ class FlowHelpersTest {
     }
 
     @Test
+    fun `parseBlocklist handles hosts, plain domains, adblock rules, comments, dedupe and cap`() {
+        val lines = sequenceOf(
+            "# hosts comment",
+            "! adblock comment",
+            "[Adblock Plus 2.0]",
+            "",
+            "   ",
+            "0.0.0.0 ads.example.com # inline comment",
+            "127.0.0.1 tracker.example.com localhost",
+            "::1 localhost.localdomain",
+            "plain.example.org",
+            "||adblock.example.net^",
+            "||with-options.example.net^\$third-party",
+            "@@||exception.example.com^",
+            "example.com##.ad-banner",
+            "ads.example.com", // duplicate in file
+            "existing.example.com", // already blocked
+            "notadomain",
+            "invalid domain with spaces",
+        )
+        val result = FlowPolicy.parseBlocklist(
+            lines = lines,
+            existingDomains = setOf("existing.example.com"),
+        )
+        assertEquals(
+            listOf(
+                "ads.example.com",
+                "tracker.example.com",
+                "plain.example.org",
+                "adblock.example.net",
+                "with-options.example.net",
+            ),
+            result.toAdd,
+        )
+        // skipped: localhost, localhost.localdomain, @@exception, ##cosmetic, dup ads, existing, notadomain, invalid spaces = 8
+        assertEquals(8, result.skipped)
+
+        val capped = FlowPolicy.parseBlocklist(
+            lines = (1..15).asSequence().map { "d$it.example.com" },
+            existingDomains = setOf("a.com", "b.com"),
+            maxTotal = 5,
+        )
+        assertEquals(listOf("d1.example.com", "d2.example.com", "d3.example.com"), capped.toAdd)
+        assertEquals(12, capped.skipped)
+    }
+
+    @Test
     fun `app block reason reflects network type and screen state`() {
         val mobileOnly = FlowPolicy(mapOf(1 to AppRule("app", block = true, blockOnWifi = false, blockOnMobile = true)))
         mobileOnly.onWifi = true
