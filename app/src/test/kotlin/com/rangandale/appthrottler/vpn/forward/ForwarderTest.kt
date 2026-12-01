@@ -300,6 +300,79 @@ class ForwarderTest {
     }
 
     @Test
+    fun `tcp negotiates window scale when offered and omits it when absent`() {
+        val forwarder = startTcp()
+        val server = listen()
+        val port = server.localPort
+
+        // Without Window Scale in SYN: SYN-ACK must not include Window Scale, and ACK window <= 65_535.
+        val mssOnly = byteArrayOf(2, 4, 0x05, 0xB4.toByte())
+        forwarder.fromClient(port, seq = 100, ack = 0, flags = TCP_SYN, window = 65_535, options = mssOnly)
+        val socket1 = server.accept().also { closeables.add(it) }
+        val synAck1 = nextPacket()
+        val opts1 = TcpForwarder.parseSynOptions(synAck1.options, 0, synAck1.options.size)
+        assertEquals(1460, opts1.mss)
+        assertNull(opts1.windowScale)
+        assertEquals(65_535, synAck1.window)
+        forwarder.fromClient(port, seq = 101, ack = synAck1.seq + 1, flags = TCP_ACK, window = 65_535)
+        forwarder.fromClient(port, seq = 101, ack = synAck1.seq + 1, flags = TCP_ACK, data = byteArrayOf(1))
+        val ack1 = nextPacket()
+        assertEquals(65_535, ack1.window)
+        forwarder.fromClient(port, seq = 102, ack = synAck1.seq + 1, flags = IpPacket.TCP_RST)
+        socket1.close()
+
+        // With Window Scale in SYN: SYN-ACK negotiates OUR_WINDOW_SCALE and ACK advertises >= 256 KiB.
+        val mssAndWs = byteArrayOf(2, 4, 0x05, 0xB4.toByte(), 3, 3, 5, 1)
+        forwarder.fromClient(port, seq = 200, ack = 0, flags = TCP_SYN, window = 65_535, options = mssAndWs)
+        server.accept().also { closeables.add(it) }
+        val synAck2 = nextPacket()
+        val opts2 = TcpForwarder.parseSynOptions(synAck2.options, 0, synAck2.options.size)
+        assertEquals(1460, opts2.mss)
+        assertEquals(TcpForwarder.OUR_WINDOW_SCALE, opts2.windowScale)
+        assertEquals(65_535, synAck2.window) // RFC 7323: SYN-ACK window itself is unscaled
+        forwarder.fromClient(port, seq = 201, ack = synAck2.seq + 1, flags = TCP_ACK, window = 8_192)
+        forwarder.fromClient(port, seq = 201, ack = synAck2.seq + 1, flags = TCP_ACK, data = byteArrayOf(2))
+        val ack2 = nextPacket()
+        val advertisedBytes = ack2.window shl TcpForwarder.OUR_WINDOW_SCALE
+        assertTrue("expected >= 256 KiB advertised window, got $advertisedBytes", advertisedBytes >= 256 * 1024)
+    }
+
+    @Test
+    fun `tcp applies negotiated window scale to received client window`() {
+        val forwarder = startTcp()
+        val server = listen()
+        val port = server.localPort
+
+        // Client advertises window scale shift = 4 (multiplier 16).
+        val mssAndWs = byteArrayOf(2, 4, 0x05, 0xB4.toByte(), 3, 3, 4, 1)
+        forwarder.fromClient(port, seq = 0, ack = 0, flags = TCP_SYN, window = 65_535, options = mssAndWs)
+        val socket = server.accept().also { closeables.add(it); it.soTimeout = 3_000 }
+        val synAck = nextPacket()
+        val serverSeq = synAck.seq + 1
+
+        // 8_192 << 4 = 131_072 bytes (> 64 KiB).
+        forwarder.fromClient(port, seq = 1, ack = serverSeq, flags = TCP_ACK, window = 8_192)
+
+        val totalBytes = 150_000
+        thread(isDaemon = true) { runCatching { socket.getOutputStream().write(ByteArray(totalBytes)) } }
+
+        var inFlight = 0
+        while (inFlight < 131_072) inFlight += nextPacket().payload.size
+        assertEquals(131_072, inFlight)
+        assertNull("forwarder must stop at scaled window ceiling", tunPackets.poll(150, TimeUnit.MILLISECONDS))
+
+        // ACK all 131_072 bytes with the same scaled window to receive the remainder.
+        forwarder.fromClient(port, seq = 1, ack = serverSeq + 131_072, flags = TCP_ACK, window = 8_192)
+        var remainder = 0
+        while (remainder < totalBytes - 131_072) {
+            val seg = nextPacket()
+            if (seg.payload.isEmpty()) continue
+            remainder += seg.payload.size
+        }
+        assertEquals(totalBytes - 131_072, remainder)
+    }
+
+    @Test
     fun `tcp download is paced by the token bucket`() {
         val forwarder = startTcp(downloadKbps = 160) // 20,000 bytes per second
         val server = listen()

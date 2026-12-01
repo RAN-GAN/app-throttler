@@ -77,6 +77,9 @@ class TcpForwarder(
         val clientIsn: Int,
         val mss: Int,
         var clientWindow: Int,
+        val clientWindowScale: Int,
+        val serverWindowScale: Int,
+        val maxReceiveWindow: Int,
         val uid: Int,
         val record: FlowRecord,
     ) {
@@ -100,7 +103,7 @@ class TcpForwarder(
         val pending = ArrayDeque<ByteBuffer>()
         var pendingBytes = 0
         var shutdownAfterFlush = false
-        var lastAdvertisedWindow = MAX_WINDOW
+        var lastAdvertisedWindow = maxReceiveWindow
 
         var selKey: SelectionKey? = null
         var interestOps = 0
@@ -176,9 +179,10 @@ class TcpForwarder(
             return
         }
         if (flags and TCP_SYN != 0 && flags and TCP_ACK == 0) {
-            val clientMss = parseMss(packet, ihl + IpPacket.TCP_HEADER_LEN, dataStart)
+            val synOptions = parseSynOptions(packet, ihl + IpPacket.TCP_HEADER_LEN, dataStart)
             // The larger IPv6 header leaves less room for data in each segment.
-            handleSyn(key, seq, window, minOf(clientMss, mtu - ihl - IpPacket.TCP_HEADER_LEN))
+            val mss = minOf(synOptions.mss, mtu - ihl - IpPacket.TCP_HEADER_LEN)
+            handleSyn(key, seq, window, mss, synOptions.windowScale)
             return
         }
 
@@ -193,7 +197,7 @@ class TcpForwarder(
         synchronized(conn) { handleSegment(conn, seq, ack, flags, window, packet, dataStart, dataLen) }
     }
 
-    private fun handleSyn(key: TcpKey, clientIsn: Int, window: Int, mss: Int) {
+    private fun handleSyn(key: TcpKey, clientIsn: Int, window: Int, mss: Int, clientShift: Int?) {
         connections[key]?.let { existing ->
             synchronized(existing) {
                 if (!existing.closed && existing.clientIsn == clientIsn) {
@@ -234,7 +238,13 @@ class TcpForwarder(
         }
 
         val record = FlowRegistry.open(IpPacket.PROTO_TCP, uid, key.srcPort, key.dstIp, key.dstPort)
-        val conn = Connection(key, channel, clientIsn, mss, window, uid, record)
+        val clientWindowScale = clientShift ?: 0
+        val serverWindowScale = if (clientShift != null) OUR_WINDOW_SCALE else 0
+        val maxReceiveWindow = if (clientShift != null) SCALED_MAX_WINDOW else MAX_UNSCALED_WINDOW
+        val conn = Connection(
+            key, channel, clientIsn, mss, window,
+            clientWindowScale, serverWindowScale, maxReceiveWindow, uid, record,
+        )
         connections[key] = conn
         requestInterestUpdate(conn)
     }
@@ -255,7 +265,7 @@ class TcpForwarder(
         if (flags and TCP_ACK != 0) {
             // Sequence numbers wrap, so compare through signed differences.
             if (ack - conn.sndUna > 0 && ack - conn.sndNxt <= 0) conn.sndUna = ack
-            conn.clientWindow = window
+            conn.clientWindow = window shl conn.clientWindowScale
         }
 
         var replyWithAck = false
@@ -267,7 +277,7 @@ class TcpForwarder(
             // (a gap, or a pure duplicate) is answered with a duplicate ACK only.
             val alreadyReceived = conn.rcvNxt - seq
             if (!clientDone && alreadyReceived >= 0 && alreadyReceived < dataLen) {
-                val accepted = minOf(dataLen - alreadyReceived, MAX_WINDOW - conn.pendingBytes)
+                val accepted = minOf(dataLen - alreadyReceived, conn.maxReceiveWindow - conn.pendingBytes)
                 if (accepted > 0) {
                     if (!conn.sniffed) {
                         conn.sniffed = true
@@ -444,7 +454,7 @@ class TcpForwarder(
         // Tell the client once a meaningful amount of receive window has opened up again.
         val window = receiveWindow(conn)
         val reopened = conn.lastAdvertisedWindow < conn.mss && window >= conn.mss
-        if (reopened || window - conn.lastAdvertisedWindow >= MAX_WINDOW / 2) sendAck(conn)
+        if (reopened || window - conn.lastAdvertisedWindow >= conn.maxReceiveWindow / 2) sendAck(conn)
     }
 
     /** Relays server data to the client. Returns false if the download bucket ran dry. */
@@ -542,7 +552,7 @@ class TcpForwarder(
     /** Bytes the client can still accept beyond what is already in flight. */
     private fun sendRoom(conn: Connection): Int = conn.clientWindow - (conn.sndNxt - conn.sndUna)
 
-    private fun receiveWindow(conn: Connection): Int = (MAX_WINDOW - conn.pendingBytes).coerceAtLeast(0)
+    private fun receiveWindow(conn: Connection): Int = (conn.maxReceiveWindow - conn.pendingBytes).coerceAtLeast(0)
 
     private fun desiredInterest(conn: Connection): Int {
         if (conn.state == State.CONNECTING) return SelectionKey.OP_CONNECT
@@ -592,8 +602,15 @@ class TcpForwarder(
     }
 
     private fun sendSynAck(conn: Connection) {
-        val mssOption = byteArrayOf(2, 4, (conn.mss ushr 8).toByte(), conn.mss.toByte())
-        emit(conn, buildPacket(conn, seq = conn.iss, flags = TCP_SYN or TCP_ACK, options = mssOption))
+        val options = if (conn.serverWindowScale > 0) {
+            byteArrayOf(
+                2, 4, (conn.mss ushr 8).toByte(), conn.mss.toByte(),
+                3, 3, conn.serverWindowScale.toByte(), 1, // NOP pads to 8 bytes (32-bit word aligned)
+            )
+        } else {
+            byteArrayOf(2, 4, (conn.mss ushr 8).toByte(), conn.mss.toByte())
+        }
+        emit(conn, buildPacket(conn, seq = conn.iss, flags = TCP_SYN or TCP_ACK, options = options))
     }
 
     private fun sendAck(conn: Connection) = send(conn, TCP_ACK)
@@ -617,12 +634,19 @@ class TcpForwarder(
         length: Int = 0,
     ): ByteArray {
         val window = receiveWindow(conn)
-        conn.lastAdvertisedWindow = window
+        // RFC 7323 §2.2: the window field in SYN and SYN-ACK segments is never scaled.
+        val isSyn = flags and TCP_SYN != 0
+        val wireWindow = if (isSyn) {
+            window.coerceIn(0, MAX_UNSCALED_WINDOW)
+        } else {
+            (window ushr conn.serverWindowScale).coerceIn(0, MAX_UNSCALED_WINDOW)
+        }
+        conn.lastAdvertisedWindow = if (isSyn) wireWindow else wireWindow shl conn.serverWindowScale
         return IpPacket.buildTcp(
             srcIp = conn.key.dstIp, srcPort = conn.key.dstPort,
             dstIp = conn.key.srcIp, dstPort = conn.key.srcPort,
             seq = seq, ack = conn.rcvNxt,
-            flags = flags, window = window,
+            flags = flags, window = wireWindow,
             options = options,
             data = data, dataOffset = offset, dataLength = length,
         )
@@ -666,8 +690,10 @@ class TcpForwarder(
     companion object {
         private const val TAG = "TcpForwarder"
 
-        /** No window scaling is negotiated, so 64 KiB is the most either side can advertise. */
-        private const val MAX_WINDOW = 65_535
+        private const val MAX_UNSCALED_WINDOW = 65_535
+        private const val SCALED_MAX_WINDOW = 256 * 1024 // 256 KiB
+        internal const val OUR_WINDOW_SCALE = 4
+        private const val MAX_WINDOW_SCALE = 14
         private const val DEFAULT_MSS = 536
         private const val DNS_OVER_TLS_PORT = 853
         private const val SEGMENTS_PER_READ = 16
@@ -683,25 +709,35 @@ class TcpForwarder(
         private const val JOIN_TIMEOUT_MS = 500L
         private val NO_DATA = ByteArray(0)
 
-        /** Reads the MSS option from a SYN's option block, falling back to the TCP default. */
-        internal fun parseMss(packet: ByteArray, optionsStart: Int, optionsEnd: Int): Int {
+        internal data class SynOptions(val mss: Int = DEFAULT_MSS, val windowScale: Int? = null)
+
+        /** Parses MSS and Window Scale options from a SYN's option block. */
+        internal fun parseSynOptions(packet: ByteArray, optionsStart: Int, optionsEnd: Int): SynOptions {
+            var mss = DEFAULT_MSS
+            var windowScale: Int? = null
             var i = optionsStart
             while (i < optionsEnd) {
                 when (val kind = packet[i].toInt() and 0xFF) {
-                    0 -> return DEFAULT_MSS
+                    0 -> break
                     1 -> i += 1
                     else -> {
-                        if (i + 1 >= optionsEnd) return DEFAULT_MSS
+                        if (i + 1 >= optionsEnd) break
                         val len = packet[i + 1].toInt() and 0xFF
-                        if (len < 2 || i + len > optionsEnd) return DEFAULT_MSS
+                        if (len < 2 || i + len > optionsEnd) break
                         if (kind == 2 && len == 4) {
-                            return ((packet[i + 2].toInt() and 0xFF) shl 8) or (packet[i + 3].toInt() and 0xFF)
+                            mss = ((packet[i + 2].toInt() and 0xFF) shl 8) or (packet[i + 3].toInt() and 0xFF)
+                        } else if (kind == 3 && len == 3) {
+                            windowScale = (packet[i + 2].toInt() and 0xFF).coerceAtMost(MAX_WINDOW_SCALE)
                         }
                         i += len
                     }
                 }
             }
-            return DEFAULT_MSS
+            return SynOptions(mss = mss, windowScale = windowScale)
         }
+
+        /** Reads the MSS option from a SYN's option block, falling back to the TCP default. */
+        internal fun parseMss(packet: ByteArray, optionsStart: Int, optionsEnd: Int): Int =
+            parseSynOptions(packet, optionsStart, optionsEnd).mss
     }
 }

@@ -3,6 +3,7 @@ package com.rangandale.appthrottler.vpn.forward
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.ByteBuffer
@@ -74,6 +75,29 @@ class IpPacketTest {
         assertEquals(536, TcpForwarder.parseMss(byteArrayOf(1, 1, 0, 0), 0, 4))
         assertEquals(536, TcpForwarder.parseMss(byteArrayOf(2, 0, 1, 1), 0, 4)) // zero-length option
         assertEquals(536, TcpForwarder.parseMss(byteArrayOf(8, 10, 1, 1), 0, 4)) // overruns the block
+    }
+
+    @Test
+    fun `syn options parser extracts window scale and clamps above 14`() {
+        // MSS 1460, NOP, Window Scale 7
+        val withWs = byteArrayOf(2, 4, 0x05, 0xB4.toByte(), 1, 3, 3, 7)
+        val parsed = TcpForwarder.parseSynOptions(withWs, 0, withWs.size)
+        assertEquals(1460, parsed.mss)
+        assertEquals(7, parsed.windowScale)
+
+        // Window Scale 20 -> clamped to 14 per RFC 7323
+        val clamped = byteArrayOf(3, 3, 20, 1)
+        assertEquals(14, TcpForwarder.parseSynOptions(clamped, 0, clamped.size).windowScale)
+
+        // No Window Scale present -> null
+        val mssOnly = byteArrayOf(2, 4, 0x05, 0xB4.toByte())
+        assertNull(TcpForwarder.parseSynOptions(mssOnly, 0, mssOnly.size).windowScale)
+
+        // Truncated Window Scale option -> ignored
+        val truncated = byteArrayOf(2, 4, 0x05, 0xB4.toByte(), 3, 3)
+        val truncatedParsed = TcpForwarder.parseSynOptions(truncated, 0, truncated.size)
+        assertEquals(1460, truncatedParsed.mss)
+        assertNull(truncatedParsed.windowScale)
     }
 
     @Test
